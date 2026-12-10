@@ -1,82 +1,71 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { useForm } from "vee-validate";
-import * as yup from "yup";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
+import FormField from "@/components/form/FormField.vue";
+import PasswordField from "@/components/form/PasswordField.vue";
 import MainButton from "@/components/buttons/MainButton.vue";
-import InputTextField from "@/components/form/InputTextField.vue";
-import InputPasswordField from "@/components/form/InputPasswordField.vue";
-import SelectBox from "@/components/form/SelectBox.vue";
-import useMutate from "@/composables/useMutate";
-import { useLocaleSettings } from "@/composables/useLocaleSettings.ts";
-import { useAuthStore } from "@/store/auth.ts";
-import { apiRegister } from "@/modules/auth/api";
-import { usePasswordRules } from "@/modules/auth/composables/usePasswordRules.ts";
-import { INDUSTRIES, TIMEZONES } from "@/constants/lead";
+import { useLocaleSettings } from "@/composables/useLocaleSettings";
+import { useErrorMessage } from "@/composables/useErrorMessage";
+import { useAuthStore } from "@/store/auth";
+import { authService } from "@/services/api";
+import { safeRedirect } from "@/app/router/guards";
+import { registerSchema } from "@/modules/auth/schemas";
 
+// Step 1 of 2: the account. Step 2 (the organization) is /onboarding, unless the user arrived
+// from an invitation link, in which case they go back to it to join that organization.
 const { t, locale } = useLocaleSettings();
+const { message } = useErrorMessage();
+const auth = useAuthStore();
+const route = useRoute();
 const router = useRouter();
-const authStore = useAuthStore();
-const rules = usePasswordRules();
 
-const schema = computed(() =>
-    yup.object({
-      name: yup.string().trim().required(t("validations.required", { field: t("fields.fullName") })),
-      email: yup.string().trim().email(t("validations.email")).required(t("validations.required", { field: t("fields.email") })),
-      password: rules.password(),
-      organizationName: yup.string().trim().required(t("validations.required", { field: t("fields.organizationName") })),
-      industry: yup.string().required(t("validations.required", { field: t("fields.industry") })),
-      timezone: yup.string().required(t("validations.required", { field: t("fields.timezone") })),
-    })
-);
-
-const { handleSubmit } = useForm({
-  validationSchema: schema,
-  initialValues: {
-    name: "", email: "", password: "", organizationName: "", industry: "real_estate",
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone && TIMEZONES.includes(Intl.DateTimeFormat().resolvedOptions().timeZone)
-        ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Africa/Cairo",
-  },
+const { handleSubmit, isSubmitting } = useForm({
+  validationSchema: computed(() => registerSchema(t)),
+  initialValues: { fullName: "", email: "", password: "", confirmPassword: "" },
 });
+const error = ref("");
+const redirect = computed(() => safeRedirect(route.query.redirect));
 
-const industryOptions = computed(() => INDUSTRIES.map((id) => ({ id, name: t(`options.industry.${id}`) })));
-const timezoneOptions = TIMEZONES.map((id) => ({ id, name: id }));
-
-const { mutate, isPending } = useMutate({ mutationKey: ["register"], mutationFn: apiRegister });
-
-const onSubmit = handleSubmit((values: any) => {
-  mutate(
-      { ...values, email: values.email.trim().toLowerCase(), locale: locale.value === "AR" ? "ar" : "en" },
-      {
-        onSuccess: (res) => {
-          authStore.setSession(res.data);
-          router.push({ name: "onboarding" });
-        },
-      }
-  );
+const onSubmit = handleSubmit(async (v) => {
+  error.value = "";
+  try {
+    const { user, needsConfirmation } = await authService.signUp({
+      email: v.email,
+      password: v.password,
+      fullName: v.fullName,
+      locale: locale.value,
+      redirectTo: `${window.location.origin}${redirect.value ?? "/login"}`,
+    });
+    if (needsConfirmation || !user) {
+      router.replace({ name: "login", query: { registered: "1", ...(redirect.value ? { redirect: redirect.value } : {}) } });
+      return;
+    }
+    await auth.startSession(user);
+    router.replace(redirect.value ?? { name: "onboarding" });
+  } catch (e) {
+    error.value = message(e);
+  }
 });
 </script>
 
 <template>
-  <form class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 w-full" novalidate @submit="onSubmit">
-    <div class="sm:col-span-2 mb-6">
-      <h1 class="text-2xl font-semibold text-heading">{{ t("auth.createWorkspace") }}</h1>
-      <p class="text-sm text-neural-300 mt-1">{{ t("auth.registerSubtitle") }}</p>
-    </div>
-    <InputTextField name="name" :label="t('fields.fullName')" :placeholder="t('fields.enterFullName')" required />
-    <InputTextField name="email" type="email" :label="t('fields.email')" :placeholder="t('fields.enterEmail')" required />
-    <div class="sm:col-span-2">
-      <InputPasswordField name="password" :label="t('fields.password')" :placeholder="t('fields.enterPassword')" required />
-    </div>
-    <div class="sm:col-span-2">
-      <InputTextField name="organizationName" :label="t('fields.organizationName')" :placeholder="t('fields.enterOrganizationName')" required />
-    </div>
-    <SelectBox name="industry" :label="t('fields.industry')" :multi="false" :static-options="industryOptions" option-label="name" option-value="id" :placeholder="t('fields.select')" required />
-    <SelectBox name="timezone" :label="t('fields.timezone')" :multi="false" :static-options="timezoneOptions" option-label="name" option-value="id" :placeholder="t('fields.select')" filter required />
-    <MainButton class="sm:col-span-2 w-full mt-2" text="auth.createWorkspace" type="submit" :loading="isPending" />
-    <p class="sm:col-span-2 text-sm text-center text-neural-300 mt-5">
-      {{ t("auth.haveAccount") }}
-      <router-link :to="{ name: 'login' }" class="text-primary-700 font-medium">{{ t("buttons.login") }}</router-link>
+  <form novalidate @submit.prevent="onSubmit">
+    <h1 class="text-2xl mb-1">{{ t("auth.register.title") }}</h1>
+    <p class="text-sm text-neural-300 mb-6">{{ t("auth.register.subtitle") }}</p>
+
+    <FormField name="fullName" :label="t('fields.fullName')" autocomplete="name" required />
+    <FormField name="email" type="email" :label="t('fields.email')" autocomplete="email" inputmode="email" dir="ltr" required />
+    <PasswordField name="password" :label="t('fields.password')" autocomplete="new-password" :hint="t('auth.passwordHint')" />
+    <PasswordField name="confirmPassword" :label="t('fields.confirmPassword')" autocomplete="new-password" />
+
+    <p v-if="error" class="mb-4 rounded-lg bg-danger/10 text-[#B91C1C] text-sm px-3 py-2" role="alert">{{ error }}</p>
+
+    <MainButton type="submit" text="auth.register.submit" :loading="isSubmitting" class="w-full" />
+
+    <p class="mt-6 text-sm text-center text-neural-300">
+      {{ t("auth.register.haveAccount") }}
+      <router-link :to="{ name: 'login', query: redirect ? { redirect } : {} }" class="font-medium text-primary-700 hover:underline">{{ t("auth.register.login") }}</router-link>
     </p>
   </form>
 </template>

@@ -1,118 +1,109 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { Icon } from "@iconify/vue";
-import { useI18n } from "vue-i18n";
 import { toast } from "vue3-toastify";
-import { useQueryClient } from "@tanstack/vue-query";
 import MainButton from "@/components/buttons/MainButton.vue";
-import SpinnerLoading from "@/components/UI/SpinnerLoading.vue";
-import useFetch from "@/composables/useFetch";
-import { useLocaleSettings } from "@/composables/useLocaleSettings.ts";
-import { useOptions } from "@/composables/useLookups.ts";
-import { changeDateFormat, fromNow } from "@/utils";
-import { CALL_OUTCOMES, LOGGABLE_ACTIVITIES } from "@/constants/lead";
-import type { Lead, LeadActivity } from "@/types/domain";
-import { apiLeadActivities, apiLogActivity } from "@/modules/leads/api";
+import SkeletonRows from "@/components/feedback/SkeletonRows.vue";
+import StateBlock from "@/components/feedback/StateBlock.vue";
+import { useLocaleSettings } from "@/composables/useLocaleSettings";
+import { useErrorMessage } from "@/composables/useErrorMessage";
+import { useMembers, useOptions, useSources, useStages } from "@/composables/useLookups";
+import { useAuthStore } from "@/store/auth";
+import { ACTIVITY_ICONS } from "@/constants/options";
+import { activityService } from "@/services/api";
+import { MANUAL_ACTIVITY_TYPES, type Activity, type ManualActivityType } from "@/types/domain";
+import { formatDate, fromNow } from "@/utils";
+import { describeActivity } from "@/modules/activities/describe";
 
-const props = defineProps<{ lead: Lead; canEdit: boolean }>();
-const { t } = useLocaleSettings();
-const { te } = useI18n();
+// Chronological history. System events (stage, assignment, archive, tasks, notes) come from
+// backend triggers and cannot be edited or deleted; users can log calls, meetings, etc.
+const props = defineProps<{ leadId: string; canLog: boolean }>();
+const { t, label, locale } = useLocaleSettings();
+const { message } = useErrorMessage();
+const auth = useAuthStore();
 const queryClient = useQueryClient();
+const { byId: stagesById, stageName } = useStages();
+const { byId: sourcesById, sourceName } = useSources();
+const { memberName } = useMembers();
+const typeOptions = useOptions("activityTypes", MANUAL_ACTIVITY_TYPES);
 
-const ICONS: Record<string, string> = {
-  created: "lucide:sparkle", updated: "lucide:pencil", note: "lucide:sticky-note", call: "lucide:phone", email: "lucide:mail",
-  meeting: "lucide:calendar-days", whatsapp: "lucide:message-circle", stage_changed: "lucide:git-commit-horizontal",
-  owner_changed: "lucide:user-round-cog", task_created: "lucide:list-plus", task_completed: "lucide:check-circle-2",
-  ai_classified: "lucide:sparkles", automation: "lucide:workflow", imported: "lucide:file-down", do_not_contact: "lucide:ban",
+const { data, isPending, isError, error, refetch } = useQuery({
+  queryKey: computed(() => ["activities", props.leadId]),
+  queryFn: () => activityService.forLead(props.leadId),
+});
+const items = computed<Activity[]>(() => data.value ?? []);
+
+const ctx = {
+  stageName: (id: string | null | undefined) => (id ? stageName(stagesById.value.get(id)) : "—"),
+  sourceName: (id: string | null | undefined) => (id ? sourceName(sourcesById.value.get(id)) : "—"),
+  memberName,
+  label: (group: string, key: string | null | undefined) => label(group, key),
+  list: (items: string[]) => new Intl.ListFormat(locale.value, { type: "conjunction" }).format(items),
+};
+const describe = (a: Activity) => {
+  const d = describeActivity(a, ctx);
+  return t(d.key, d.params);
 };
 
-const { data, isLoading } = useFetch({
-  queryKey: computed(() => ["leads", props.lead.id, "activities"]),
-  queryFn: () => apiLeadActivities(props.lead.id),
-});
-const items = computed<LeadActivity[]>(() => data.value?.data ?? []);
-
-const type = ref<string>("note");
-const note = ref("");
-const outcome = ref("");
+const logType = ref<ManualActivityType>("call");
+const body = ref("");
 const saving = ref(false);
-const typeOptions = useOptions("activity", LOGGABLE_ACTIVITIES);
-const outcomeOptions = useOptions("outcome", CALL_OUTCOMES);
+const formError = ref("");
 
 const log = async () => {
-  if (type.value === "note" && !note.value.trim()) return;
   saving.value = true;
+  formError.value = "";
   try {
-    await apiLogActivity(props.lead.id, { type: type.value, note: note.value.trim() || undefined, outcome: outcome.value || undefined });
-    note.value = "";
-    outcome.value = "";
-    toast.success(t("leads.activityLogged"));
-    queryClient.invalidateQueries({ queryKey: ["leads"] });
-    queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    await activityService.log(auth.organizationId!, props.leadId, logType.value, body.value);
+    body.value = "";
+    toast.success(t("timeline.logged"));
+    queryClient.invalidateQueries({ queryKey: ["activities", props.leadId] });
+  } catch (e) {
+    formError.value = message(e);
   } finally {
     saving.value = false;
-  }
-};
-
-// one readable line per activity, built from its structured payload
-const describe = (a: LeadActivity) => {
-  const p = a.payload ?? {};
-  switch (a.type) {
-    case "stage_changed": return t("timeline.stageChanged", { from: p.from ?? "—", to: p.to }) + (p.lostReason ? ` (${te(`options.lostReason.${String(p.lostReason).split(":")[0]}`) ? t(`options.lostReason.${String(p.lostReason).split(":")[0]}`) : p.lostReason})` : "");
-    case "owner_changed": return t("timeline.ownerChanged", { to: p.to ?? t("leads.unassigned") }) + (p.reason && p.reason !== "manual" ? ` · ${p.reason}` : "");
-    case "task_created": return t(p.automated ? "timeline.taskCreatedAuto" : "timeline.taskCreated", { title: p.title });
-    case "task_completed": return t("timeline.taskCompleted", { title: p.title });
-    case "ai_classified": return t("timeline.aiClassified", { classification: p.classification, confidence: Math.round((p.confidence ?? 0) * 100) });
-    case "created": return t("timeline.created", { source: p.source ?? "—" });
-    case "updated": return p.reason ? t(`timeline.updatedReason.${p.reason}`, p.reason) : t("timeline.updated", { fields: (p.fields ?? []).join(", ") });
-    case "do_not_contact": return p.value ? t("timeline.optedOut") : t("timeline.optedIn");
-    default: return t(`options.activity.${a.type}`);
   }
 };
 </script>
 
 <template>
   <div class="flex flex-col gap-4">
-    <form v-if="canEdit" class="rounded border border-line p-3 flex flex-col gap-2" @submit.prevent="log">
-      <div class="flex flex-wrap gap-1" role="radiogroup" :aria-label="t('fields.type')">
-        <button
-            v-for="o in typeOptions"
-            :key="o.id"
-            type="button"
-            role="radio"
-            :aria-checked="type === o.id"
-            class="h-8 px-3 rounded text-xs flex items-center gap-1.5 border"
-            :class="type === o.id ? 'bg-primary-700 text-[#fff] border-primary-700' : 'border-line text-neural-400 hover:bg-gray-300'"
-            @click="type = o.id"
-        >
-          <Icon :icon="ICONS[o.id]" class="w-3.5 h-3.5" />{{ o.name }}
-        </button>
+    <form v-if="canLog" class="rounded-lg border border-line p-3 flex flex-col gap-2" @submit.prevent="log">
+      <fieldset>
+        <legend class="text-xs font-medium text-neural-300 mb-2">{{ t("timeline.logInteraction") }}</legend>
+        <div class="flex flex-wrap gap-1.5">
+          <label
+              v-for="o in typeOptions"
+              :key="o.id"
+              class="h-8 px-3 rounded-lg text-xs flex items-center gap-1.5 border cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-primary-700"
+              :class="logType === o.id ? 'bg-primary-700 text-[#fff] border-primary-700' : 'border-line text-neural-400 hover:bg-gray-200'"
+          >
+            <input v-model="logType" type="radio" name="activity-type" :value="o.id" class="sr-only" />
+            <Icon :icon="ACTIVITY_ICONS[o.id] ?? 'lucide:circle'" class="w-3.5 h-3.5" aria-hidden="true" />{{ o.name }}
+          </label>
+        </div>
+      </fieldset>
+      <label for="activity-body" class="sr-only">{{ t("fields.details") }}</label>
+      <textarea id="activity-body" v-model="body" rows="2" maxlength="5000" dir="auto" class="field-control" :placeholder="t('timeline.bodyPlaceholder')" />
+      <p v-if="formError" class="text-xs text-danger" role="alert">{{ formError }}</p>
+      <div class="flex justify-end">
+        <MainButton type="submit" text="timeline.log" :loading="saving" class="!h-9" />
       </div>
-      <textarea v-model="note" rows="2" class="w-full rounded border border-line bg-white px-3 py-2 text-sm text-black resize-none" :placeholder="type === 'note' ? t('leads.notePlaceholder') : t('leads.activityPlaceholder')" :aria-label="t('fields.notes')" />
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <select v-if="type === 'call'" v-model="outcome" class="h-8 rounded border border-line bg-white px-2 text-sm text-black" :aria-label="t('fields.callOutcome')">
-          <option value="">{{ t("fields.callOutcome") }}…</option>
-          <option v-for="o in outcomeOptions" :key="o.id" :value="o.id">{{ o.name }}</option>
-        </select>
-        <span v-else-if="type !== 'note'" class="text-xs text-neural-300">{{ t("leads.marksContacted") }}</span>
-        <span v-else />
-        <MainButton type="submit" text="buttons.log" :loading="saving" :disabled="type === 'note' && !note.trim()" class="!h-8" />
-      </div>
-      <p v-if="lead.doNotContact && type !== 'note'" class="text-xs text-errors-100">{{ t("leads.dncWarning") }}</p>
     </form>
 
-    <div v-if="isLoading" class="py-6"><SpinnerLoading /></div>
+    <SkeletonRows v-if="isPending" :rows="4" />
+    <StateBlock v-else-if="isError" kind="error" compact :error="error" @retry="refetch()" />
     <ol v-else class="relative border-s border-line ms-4">
       <li v-for="a in items" :key="a.id" class="ms-6 pb-5 last:pb-0">
         <span class="absolute -start-4 flex items-center justify-center w-8 h-8 rounded-full bg-white border border-line text-primary-700">
-          <Icon :icon="ICONS[a.type] ?? 'lucide:dot'" class="w-4 h-4" />
+          <Icon :icon="ACTIVITY_ICONS[a.type] ?? 'lucide:dot'" class="w-4 h-4" aria-hidden="true" />
         </span>
         <p class="text-sm text-heading">{{ describe(a) }}</p>
-        <p v-if="a.payload?.note" class="text-sm text-neural-400 mt-1 whitespace-pre-line bg-gray-300 rounded px-3 py-2">{{ a.payload.note }}</p>
-        <p v-if="a.payload?.outcome" class="text-xs text-neural-300 mt-1">{{ t("fields.callOutcome") }}: {{ te(`options.outcome.${a.payload.outcome}`) ? t(`options.outcome.${a.payload.outcome}`) : a.payload.outcome }}</p>
-        <p v-if="a.payload?.message && a.type === 'updated'" class="text-xs text-neural-400 mt-1 italic">“{{ a.payload.message }}”</p>
+        <p v-if="a.body" class="text-sm text-neural-400 mt-1 whitespace-pre-line break-words bg-gray-300 rounded-lg px-3 py-2" dir="auto">{{ a.body }}</p>
         <p class="text-xs text-neural-300 mt-1">
-          {{ a.actor?.name ?? t("timeline.system") }} · <span v-tooltip="changeDateFormat(a.createdAt)">{{ fromNow(a.createdAt) }}</span>
+          <span dir="auto">{{ a.actor_id ? memberName(a.actor_id) : t("timeline.system") }}</span>
+          · <time :datetime="a.created_at" :title="formatDate(a.created_at)">{{ fromNow(a.created_at) }}</time>
         </p>
       </li>
       <li v-if="!items.length" class="ms-6 text-sm text-neural-300">{{ t("timeline.empty") }}</li>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
-import type {MainModalProps} from "@/types/types.ts";
+import type { MainModalProps } from "@/types/MainModal";
 
 const { t } = useI18n();
 

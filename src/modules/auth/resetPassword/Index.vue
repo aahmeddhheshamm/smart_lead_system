@@ -1,47 +1,71 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useForm } from "vee-validate";
-import * as yup from "yup";
-import { useRoute, useRouter } from "vue-router";
-import { toast } from "vue3-toastify";
+import { useRouter } from "vue-router";
+import PasswordField from "@/components/form/PasswordField.vue";
 import MainButton from "@/components/buttons/MainButton.vue";
-import InputPasswordField from "@/components/form/InputPasswordField.vue";
-import useMutate from "@/composables/useMutate";
-import { useLocaleSettings } from "@/composables/useLocaleSettings.ts";
-import { apiResetPassword } from "@/modules/auth/api";
-import { usePasswordRules } from "@/modules/auth/composables/usePasswordRules.ts";
+import SkeletonRows from "@/components/feedback/SkeletonRows.vue";
+import { useLocaleSettings } from "@/composables/useLocaleSettings";
+import { useErrorMessage } from "@/composables/useErrorMessage";
+import { useAuthStore } from "@/store/auth";
+import { authService } from "@/services/api";
+import { resetSchema } from "@/modules/auth/schemas";
 
+// The e-mailed recovery link signs the user in (supabase-js exchanges the code in the URL);
+// this page then sets the new password. Without that session the link was invalid or expired.
 const { t } = useLocaleSettings();
-const route = useRoute();
+const { message } = useErrorMessage();
+const auth = useAuthStore();
 const router = useRouter();
-const rules = usePasswordRules();
-const token = computed(() => (typeof route.query.token === "string" ? route.query.token : ""));
-// the backend's reset email links to /reset-password?uid=…&token=…
-const uid = computed(() => (typeof route.query.uid === "string" ? route.query.uid : undefined));
 
-const schema = computed(() => yup.object({ password: rules.password(), confirmPassword: rules.confirm() }));
-const { handleSubmit } = useForm({ validationSchema: schema, initialValues: { password: "", confirmPassword: "" } });
-const { mutate, isPending } = useMutate({ mutationKey: ["reset-password"], mutationFn: apiResetPassword });
+const checking = ref(true);
+const hasSession = ref(false);
+const error = ref("");
 
-const onSubmit = handleSubmit((values) => {
-  mutate({ token: token.value, uid: uid.value, password: values.password }, {
-    onSuccess: (res) => {
-      toast.success(res.message || t("messages.passwordChanged"));
-      router.push({ name: "login" });
-    },
-  });
+onMounted(async () => {
+  try {
+    hasSession.value = !!(await authService.getSession());
+  } finally {
+    checking.value = false;
+  }
+});
+
+const { handleSubmit, isSubmitting } = useForm({
+  validationSchema: computed(() => resetSchema(t)),
+  initialValues: { password: "", confirmPassword: "" },
+});
+
+const onSubmit = handleSubmit(async (v) => {
+  error.value = "";
+  try {
+    await authService.updatePassword(v.password);
+    // sign out everywhere on this device so the new password is used from now on
+    await authService.signOut();
+    auth.clearClientState();
+    router.replace({ name: "login", query: { reset: "1" } });
+  } catch (e) {
+    error.value = message(e);
+  }
 });
 </script>
 
 <template>
-  <div class="w-full">
-    <h1 class="text-2xl font-semibold text-heading">{{ t("auth.resetPasswordTitle") }}</h1>
-    <div v-if="!token" class="mt-4 rounded bg-errors-100/10 p-4 text-sm text-errors-100" role="alert">{{ t("auth.resetLinkInvalid") }}</div>
-    <form v-else class="flex flex-col gap-1 mt-6" novalidate @submit="onSubmit">
-      <InputPasswordField name="password" :label="t('fields.newPassword')" :placeholder="t('fields.enterPassword')" required />
-      <InputPasswordField name="confirmPassword" :label="t('fields.confirmPassword')" :placeholder="t('fields.confirmPassword')" required />
-      <MainButton class="w-full" text="buttons.save" type="submit" :loading="isPending" />
+  <div>
+    <h1 class="text-2xl mb-1">{{ t("auth.reset.title") }}</h1>
+    <p class="text-sm text-neural-300 mb-6">{{ t("auth.reset.subtitle") }}</p>
+
+    <SkeletonRows v-if="checking" :rows="2" />
+
+    <div v-else-if="!hasSession" class="rounded-lg bg-warning/15 text-[#92400E] text-sm px-3 py-3" role="alert">
+      {{ t("auth.reset.invalidLink") }}
+      <router-link :to="{ name: 'forgotPassword' }" class="block mt-2 font-medium underline">{{ t("auth.reset.requestNew") }}</router-link>
+    </div>
+
+    <form v-else novalidate @submit.prevent="onSubmit">
+      <PasswordField name="password" :label="t('fields.newPassword')" autocomplete="new-password" :hint="t('auth.passwordHint')" />
+      <PasswordField name="confirmPassword" :label="t('fields.confirmPassword')" autocomplete="new-password" />
+      <p v-if="error" class="mb-4 rounded-lg bg-danger/10 text-[#B91C1C] text-sm px-3 py-2" role="alert">{{ error }}</p>
+      <MainButton type="submit" text="auth.reset.submit" :loading="isSubmitting" class="w-full" />
     </form>
-    <router-link :to="{ name: 'login' }" class="block text-center text-sm text-primary-700 font-medium mt-6">{{ t("auth.backToLogin") }}</router-link>
   </div>
 </template>

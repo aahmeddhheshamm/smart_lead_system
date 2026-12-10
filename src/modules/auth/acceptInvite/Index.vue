@@ -1,77 +1,124 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import { useForm } from "vee-validate";
-import * as yup from "yup";
+import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { Icon } from "@iconify/vue";
 import MainButton from "@/components/buttons/MainButton.vue";
-import InputTextField from "@/components/form/InputTextField.vue";
-import InputPasswordField from "@/components/form/InputPasswordField.vue";
-import SpinnerLoading from "@/components/UI/SpinnerLoading.vue";
-import useFetch from "@/composables/useFetch";
-import useMutate from "@/composables/useMutate";
-import { useLocaleSettings } from "@/composables/useLocaleSettings.ts";
-import { useAuthStore } from "@/store/auth.ts";
-import { apiAcceptInvitation, apiInvitation } from "@/modules/auth/api";
-import { usePasswordRules } from "@/modules/auth/composables/usePasswordRules.ts";
+import SkeletonRows from "@/components/feedback/SkeletonRows.vue";
+import { useLocaleSettings } from "@/composables/useLocaleSettings";
+import { useErrorMessage } from "@/composables/useErrorMessage";
+import { useAuthStore } from "@/store/auth";
+import { invitationService } from "@/services/api";
+import { formatDate } from "@/utils";
+import type { InvitationPreview } from "@/types/domain";
 
+// Backend link: {APP_URL}/invite/accept?token=<64 hex>. The invitee must be signed in with the
+// invited e-mail: preview_invitation reports whether it matches, accept_invitation enforces it.
 const { t } = useLocaleSettings();
+const { message } = useErrorMessage();
+const auth = useAuthStore();
 const route = useRoute();
 const router = useRouter();
-const authStore = useAuthStore();
-const rules = usePasswordRules();
-// /invite/:token (app link) or /accept-invite?token=… (backend email link)
-const token = computed(() => String(route.params.token || route.query.token || ""));
 
-const { data, isLoading, isError, error } = useFetch({
-  queryKey: computed(() => ["invitation", token.value]),
-  queryFn: () => apiInvitation(token.value),
+const token = computed(() => (typeof route.query.token === "string" && /^[0-9a-f]{64}$/i.test(route.query.token) ? route.query.token : ""));
+const here = computed(() => route.fullPath);
+
+const loading = ref(true);
+const preview = ref<InvitationPreview | null>(null);
+const error = ref("");
+const accepting = ref(false);
+
+onMounted(async () => {
+  if (!token.value) {
+    error.value = t("errors.INVITATION_INVALID");
+    loading.value = false;
+    return;
+  }
+  if (!auth.isAuthenticated) {
+    loading.value = false;
+    return;
+  }
+  try {
+    preview.value = await invitationService.preview(token.value);
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    loading.value = false;
+  }
 });
-const invitation = computed(() => data.value?.data);
 
-// already signed in → the API accepts with the current account (must match the invited email)
-const signedIn = computed(() => !!authStore.token);
-const schema = computed(() =>
-    signedIn.value
-        ? yup.object({})
-        : yup.object({
-          name: yup.string().trim().required(t("validations.required", { field: t("fields.fullName") })),
-          password: rules.password(),
-        })
-);
-const { handleSubmit } = useForm({ validationSchema: schema, initialValues: { name: "", password: "" } });
-const { mutate, isPending } = useMutate({ mutationKey: ["accept-invite"], mutationFn: (v: any) => apiAcceptInvitation(token.value, v) });
+const accept = async () => {
+  accepting.value = true;
+  error.value = "";
+  try {
+    const res = await invitationService.accept(token.value);
+    await auth.refreshOrganizations(res.organization_id);
+    router.replace({ name: "dashboard" });
+  } catch (e) {
+    error.value = message(e);
+  } finally {
+    accepting.value = false;
+  }
+};
 
-const onSubmit = handleSubmit((values) => {
-  mutate(signedIn.value ? {} : values, {
-    onSuccess: (res) => {
-      // the new session belongs to the invited organization
-      authStore.loaded = false;
-      authStore.setSession(res.data);
-      router.push({ name: "dashboard" });
-    },
-  });
-});
+const switchAccount = async () => {
+  await auth.signOut();
+  router.replace({ name: "login", query: { redirect: here.value } });
+};
 </script>
 
 <template>
-  <div class="w-full">
-    <div v-if="isLoading" class="py-10"><SpinnerLoading /></div>
-    <div v-else-if="isError" class="rounded bg-errors-100/10 p-4 text-sm text-errors-100" role="alert">
-      {{ (error as any)?.error?.message || t("auth.invitationInvalid") }}
+  <div>
+    <div class="w-12 h-12 rounded-xl bg-primary-50 text-primary-700 flex items-center justify-center mb-4">
+      <Icon icon="lucide:mail-open" class="w-6 h-6" aria-hidden="true" />
     </div>
-    <template v-else-if="invitation">
-      <h1 class="text-2xl font-semibold text-heading">{{ t("auth.joinOrganization", { name: invitation.organization.name }) }}</h1>
-      <p class="text-sm text-neural-300 mt-1 mb-6">
-        {{ t("auth.invitedAs", { email: invitation.email, role: t(`roles.${invitation.role}`) }) }}
-      </p>
-      <form class="flex flex-col gap-1" novalidate @submit="onSubmit">
-        <template v-if="!signedIn">
-          <InputTextField name="name" :label="t('fields.fullName')" :placeholder="t('fields.enterFullName')" required />
-          <InputPasswordField name="password" :label="t('fields.password')" :placeholder="t('fields.enterPassword')" required />
-        </template>
-        <p v-else class="text-sm text-neural-300 mb-4">{{ t("auth.acceptAsCurrentUser", { email: authStore.user?.email ?? invitation.email }) }}</p>
-        <MainButton class="w-full" text="auth.acceptInvitation" type="submit" :loading="isPending" />
-      </form>
+    <h1 class="text-2xl mb-1">{{ t("auth.invite.title") }}</h1>
+
+    <SkeletonRows v-if="loading" :rows="3" class="mt-6" />
+
+    <template v-else-if="!auth.isAuthenticated && token">
+      <p class="text-sm text-neural-300 mb-6">{{ t("auth.invite.signInFirst") }}</p>
+      <div class="flex flex-col gap-3">
+        <router-link :to="{ name: 'login', query: { redirect: here } }" class="h-10 rounded-lg bg-primary-700 text-[#fff] text-sm font-medium flex items-center justify-center hover:bg-primary-600">
+          {{ t("auth.login.submit") }}
+        </router-link>
+        <router-link :to="{ name: 'register', query: { redirect: here } }" class="details-btn-outline flex items-center justify-center">
+          {{ t("auth.invite.createAccount") }}
+        </router-link>
+      </div>
+    </template>
+
+    <template v-else-if="preview">
+      <p class="text-sm text-neural-300 mb-5">{{ t("auth.invite.subtitle") }}</p>
+      <dl class="rounded-lg border border-line divide-y divide-line text-sm mb-5">
+        <div class="flex justify-between gap-4 px-4 py-3">
+          <dt class="text-neural-300">{{ t("fields.organization") }}</dt>
+          <dd class="font-medium text-heading text-end" dir="auto">{{ preview.organization_name }}</dd>
+        </div>
+        <div class="flex justify-between gap-4 px-4 py-3">
+          <dt class="text-neural-300">{{ t("fields.role") }}</dt>
+          <dd class="font-medium text-heading">{{ t(`roles.${preview.role}`) }}</dd>
+        </div>
+        <div class="flex justify-between gap-4 px-4 py-3">
+          <dt class="text-neural-300">{{ t("fields.expiresAt") }}</dt>
+          <dd class="text-heading">{{ formatDate(preview.expires_at) }}</dd>
+        </div>
+      </dl>
+
+      <div v-if="!preview.email_matches" class="rounded-lg bg-warning/15 text-[#92400E] text-sm px-3 py-3 mb-4" role="alert">
+        {{ t("auth.invite.emailMismatch", { email: auth.email }) }}
+        <button type="button" class="block mt-2 font-medium underline" @click="switchAccount">{{ t("auth.invite.switchAccount") }}</button>
+      </div>
+
+      <p v-if="error" class="mb-4 rounded-lg bg-danger/10 text-[#B91C1C] text-sm px-3 py-2" role="alert">{{ error }}</p>
+      <MainButton text="auth.invite.accept" :loading="accepting" :disabled="!preview.email_matches" class="w-full" @action="accept" />
+    </template>
+
+    <template v-else>
+      <p class="mt-4 rounded-lg bg-danger/10 text-[#B91C1C] text-sm px-3 py-3" role="alert">{{ error || t("errors.INVITATION_INVALID") }}</p>
+      <p class="mt-3 text-sm text-neural-300">{{ t("auth.invite.askForNew") }}</p>
+      <router-link :to="{ name: auth.isAuthenticated ? 'dashboard' : 'login' }" class="mt-6 block text-sm text-center font-medium text-primary-700 hover:underline">
+        {{ auth.isAuthenticated ? t("buttons.backToDashboard") : t("auth.backToLogin") }}
+      </router-link>
     </template>
   </div>
 </template>

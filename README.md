@@ -1,98 +1,104 @@
-# LeadFlow AI — Smart Lead Management & Follow-up System
+# Smart Lead CRM: web app
 
-Multi-tenant SaaS web app that collects leads from every source in one place, assigns them to the right salesperson, keeps every lead on a clear next step, and shows managers what actually converts.
+Multi-tenant SaaS CRM for real-estate sales teams in Egypt and the Gulf. Agents capture every lead, keep each one on a scheduled next step, and move it through the sales pipeline; managers see who owns what and what converts.
 
-This repository is the **web frontend** (Vue 3 + Vite + TypeScript). It is integrated with the **LeadFlow backend** (Django + DRF, `/api/v1`, JWT + `X-Organization-ID`). See [docs/INTEGRATION.md](docs/INTEGRATION.md). An **in-browser mock API** with demo data is still available for demos and offline work (`VITE_USE_MOCK=true`).
+This repository is the **frontend**: a Vue 3 progressive web app in Arabic and English (with right-to-left layout). The backend is the sibling project [`smart_lead_crm_backend`](../smart_lead_crm_backend): Supabase (Postgres, Row Level Security, RPCs, Edge Functions). The browser talks to Supabase directly with the public anon key; every permission is enforced by the database.
 
-## Quick start
+## V1 scope
+
+| Area | What users can do |
+| --- | --- |
+| Accounts and workspaces | Register, sign in, reset password, create a workspace (starts a 14-day trial), switch workspace |
+| Team | Invite managers and agents by link, change roles, deactivate members (reassigning their work), reactivate |
+| Leads | Create with duplicate-phone check, edit property requirements, assign, archive/restore, search, filter, sort, paginate |
+| Pipeline | Kanban board with drag and drop and a keyboard "Move" button; Lost needs a reason, Won can take a deal value |
+| Tasks and follow-ups | Today, overdue, upcoming and completed views; snooze; complete/reopen; team view for owners and managers |
+| Notes and timeline | Plain-text notes, manual interaction log, system activity history per lead |
+| Dashboard | Active, new, won and lost leads, overdue follow-ups, conversion rate, leads by stage, source and agent |
+| Settings | Profile and password, workspace details (owner), pipeline stages (owner), lead sources (owner, manager), subscription and usage (read-only), audit log (owner) |
+| App | Installable PWA, offline notice, update prompt; Arabic/English with RTL/LTR |
+
+Not in V1: marketplace, property inventory, WhatsApp Business API, Facebook/Instagram lead ads, AI features, native apps, payments, CSV import/export, in-app notifications. See [docs/INTEGRATION.md](docs/INTEGRATION.md) for what the backend does not expose yet.
+
+## Requirements
+
+- Node.js 20 or newer
+- The backend running locally (`supabase start` in `smart_lead_crm_backend`, which needs Docker), or a hosted Supabase project with the backend migrations applied
+
+## Setup
 
 ```bash
 npm install
-cp .env.example .env      # set VITE_DEV_PROXY_TARGET to the backend URL (e.g. the ngrok URL)
-npm run dev               # http://localhost:5173 — /api is proxied to the backend
+cp .env.example .env
 ```
 
-Create a workspace on `/register`, or sign in with an existing backend account.
+Fill in `.env` from `supabase status` in the backend folder:
 
-**Demo mode** (`VITE_USE_MOCK=true`): sign in with a demo account. Every demo account uses the password `Password123!`.
-
-| Email | Role |
+| Variable | Value |
 | --- | --- |
-| `owner@nileproperties.test` | Owner (everything) |
-| `admin@nileproperties.test` | Admin |
-| `manager@nileproperties.test` | Sales manager |
-| `sara@nileproperties.test` | Sales agent (sees only her leads) |
-| `analyst@nileproperties.test` | Analyst (read-only) |
-| `owner@smileclinic.test` | Owner of a *second* organization (tenant isolation) |
+| `VITE_SUPABASE_URL` | API URL, `http://127.0.0.1:54321` locally |
+| `VITE_SUPABASE_ANON_KEY` | the **anon** key |
 
-The mock stores its data in `localStorage` (`leadflow.mock.db.v2`). To restore the demo data, clear site data or `POST __mock/reset`.
+Only the anon key belongs in the frontend. Never put the `service_role` key, a database password or any other secret in a `VITE_` variable: Vite bundles them into public JavaScript.
+
+For password-reset and sign-up links to come back to the app, the backend's Auth settings must allow this app's URL (see [docs/INTEGRATION.md](docs/INTEGRATION.md#auth-redirect-urls)).
+
+## Run
+
+```bash
+npm run dev        # http://localhost:5173
+```
+
+Open `/register`, create an account and a workspace. Locally, e-mail confirmation is off and invitation e-mails are not sent: the invite dialog shows the link to share.
 
 ## Scripts
 
 | Command | What it does |
 | --- | --- |
-| `npm run dev` | Dev server with hot reload |
-| `npm run build` | Production build into `dist/` |
-| `npm run build:check` | Type-check (`vue-tsc`), then build |
-| `npm run preview` | Serve the production build locally |
-| `npm run test:mock` | Business-rule smoke test against the mock API (tenant isolation, dedupe, idempotency, assignment, stop-on-close, import, webhooks, permissions) |
-| `npm run test:contract` | Checks every endpoint the backend adapter calls exists in the backend OpenAPI snapshot (`contracts/leadflow-openapi.json`) |
-| `API_SCHEMA_URL=https://<api>/api/schema/?format=json npm run contract:update` | Refreshes the OpenAPI snapshot |
+| `npm run dev` | Dev server (bundles the icon set first) |
+| `npm run build` | Type-check, then production build into `dist/` |
+| `npm run preview` | Serve the production build |
+| `npm run type-check` | `vue-tsc` in strict mode |
+| `npm run lint` | ESLint (Vue + TypeScript) |
+| `npm test` | Unit and component tests (Vitest) |
+| `npm run test:e2e` | End-to-end tests (Playwright) against the Supabase in `.env` |
+| `npm run types:sync` | Copy `types/database.types.ts` from the backend after it regenerates them |
+| `npm run pwa:icons` | Re-render the PWA PNG icons from the brand mark |
 
-## Configuration
-
-| Variable | Description |
-| --- | --- |
-| `VITE_APP_API_URL` | API base including `/api/v1/` and a trailing slash (`/api/v1/` with the dev proxy) |
-| `VITE_DEV_PROXY_TARGET` | Dev only: backend origin the Vite server proxies `/api` to (required for ngrok) |
-| `VITE_PUBLIC_API_URL` | Absolute API URL shown to website developers (webhook ingest URL) |
-| `VITE_USE_MOCK` | `true` = in-browser mock API. **Must be `false` for staging/production.** |
+First E2E run: `npx playwright install chromium`.
 
 ## Project structure
 
 ```text
 src/
-├── config/permissions.ts      # permission keys + default role matrix (mirrors the backend)
-├── constants/                 # option keys (priorities, task types, lost reasons…), status colors
-├── types/domain.ts            # API contracts shared by all modules
-├── InterceptorHelper.ts       # fetch wrapper: JWT + refresh, X-Organization-ID, idempotency, errors, mock switch
-├── api/                       # backend adapter (endpoints + response mapping) and envelope helpers
-├── router/                    # guard: session → onboarding → permission
-├── store/                     # auth (user, organization, membership), theme
-├── composables/               # useFetch/useMutate (TanStack Query), lookups, authorization, locale
-├── components/                # shared UI kit: table, forms, modals, charts, stat cards
-├── layouts/                   # auth + dashboard shell (sidebar, navbar, notifications bell)
-├── locales/                   # en.json, ar.json (RTL)
-├── mock/                      # mock API: db seed, business rules (n8n workflows A–E), handlers
-└── modules/                   # one folder per product module
-    ├── auth/                  # login, register (creates org), reset password, accept invite
-    ├── onboarding/            # 4-step organization setup
-    ├── dashboard/             # KPIs, needs-attention, sources, team, activity
-    ├── leads/                 # table, filters, bulk actions, CSV import, details, AI insights
-    ├── pipeline/              # Kanban board
-    ├── tasks/                 # today / overdue / upcoming, week agenda
-    ├── automations/           # automation templates + execution logs
-    ├── integrations/          # website webhook, email, CSV, upcoming providers
-    ├── reports/               # funnel, sources, campaigns, team, lost reasons, response time
-    ├── notifications/         # notification center
-    ├── settings/              # general, members, roles, pipeline, sources, notifications, billing, audit
-    └── profile/               # password, active sessions
+  app/            router (routes, guards), Vue Query client, PWA registration
+  services/
+    supabase/     the single Supabase client (anon key, PKCE)
+    api/          typed service layer: one file per backend area, error mapping
+  store/auth.ts   session, profile, organizations, role, subscription (Pinia)
+  config/         role → permission map (mirrors the backend authorization matrix)
+  modules/        one folder per screen: auth, onboarding, dashboard, leads, pipeline,
+                  tasks, team, settings, activities
+  components/     shared UI: form fields, dialogs, states, layout pieces
+  composables/    lookups (stages, sources, members), locale, authorization, errors
+  locales/        en.json, ar.json
+  types/          generated database types + domain types
+tests/
+  unit/           Vitest
+  e2e/            Playwright
+scripts/          type sync, icon bundling, PWA icon rendering
+docs/             architecture, integration contract, security, testing, deployment, user guide
 ```
 
-Each module follows the same layout: `*.routes.ts`, `api/index.ts`, `components/`, `composables/`, page components.
+## Deploy
+
+`npm run build` produces a static site in `dist/`. Host it on any static host (Netlify, Vercel, Cloudflare Pages, S3 + CloudFront) with an SPA fallback to `index.html`. Full steps, headers and the backend settings to change are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Documentation
 
-| Document | Contents |
-| --- | --- |
-| [docs/PRD.md](docs/PRD.md) | Product scope, modules, acceptance criteria, release plan |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, frontend architecture, data flow, mock API |
-| [docs/INTEGRATION.md](docs/INTEGRATION.md) | **Backend integration**: setup, auth & tenant flow, endpoint map, verification status |
-| [docs/API.md](docs/API.md) | Original API design (the backend OpenAPI in `contracts/` is now authoritative) |
-| [docs/DATABASE.md](docs/DATABASE.md) | PostgreSQL schema (DDL), indexes, rules |
-| [docs/SECURITY.md](docs/SECURITY.md) | Roles & permissions, tenant isolation, n8n security, privacy |
-| [docs/N8N_WORKFLOWS.md](docs/N8N_WORKFLOWS.md) | Workflows A–E, step by step, retry & idempotency rules |
-| [docs/TESTING.md](docs/TESTING.md) | Test strategy, mandatory acceptance scenarios, release gate |
-| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Environments, env vars, CI/CD, backups, monitoring, rollback |
-| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | How each role uses the product |
-| [docs/HANDOVER.md](docs/HANDOVER.md) | Handover checklist, support agreement, proposal template |
+- [Architecture](docs/ARCHITECTURE.md)
+- [Backend integration and known gaps](docs/INTEGRATION.md)
+- [Security](docs/SECURITY.md)
+- [Testing](docs/TESTING.md)
+- [Deployment](docs/DEPLOYMENT.md)
+- [User guide](docs/USER_GUIDE.md)

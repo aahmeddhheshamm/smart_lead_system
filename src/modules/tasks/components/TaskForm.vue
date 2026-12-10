@@ -1,106 +1,115 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { useForm } from "vee-validate";
 import * as yup from "yup";
 import { toast } from "vue3-toastify";
 import { useQueryClient } from "@tanstack/vue-query";
-import InputTextField from "@/components/form/InputTextField.vue";
-import SelectBox from "@/components/form/SelectBox.vue";
-import DatePickerField from "@/components/form/DatePickerField.vue";
-import TextAreaField from "@/components/form/TextAreaField.vue";
+import FormField from "@/components/form/FormField.vue";
 import MainButton from "@/components/buttons/MainButton.vue";
-import useMutate from "@/composables/useMutate";
-import { useLocaleSettings } from "@/composables/useLocaleSettings.ts";
-import { useAuthorization } from "@/composables/useAuthorization.ts";
-import { useActiveMembers, useOptions } from "@/composables/useLookups.ts";
+import LeadPicker from "@/modules/tasks/components/LeadPicker.vue";
+import { useLocaleSettings } from "@/composables/useLocaleSettings";
+import { useErrorMessage } from "@/composables/useErrorMessage";
+import { useAuthorization } from "@/composables/useAuthorization";
+import { useMembers, useOptions } from "@/composables/useLookups";
+import { useAuthStore } from "@/store/auth";
 import { P } from "@/config/permissions";
-import { PRIORITIES, TASK_TYPES } from "@/constants/lead";
-import type { Task } from "@/types/domain";
-import { apiCreateLeadTask } from "@/modules/leads/api";
-import { apiCreateTask, apiUpdateTask } from "@/modules/tasks/api";
+import { taskService } from "@/services/api";
+import { TASK_PRIORITIES, TASK_STATUSES, TASK_TYPES, type Task, type TaskType } from "@/types/domain";
+import { fromLocalInput, toLocalInput, tomorrowMorning } from "@/utils/datetime";
 
-// Create (optionally for a lead) or edit an open task
-const props = defineProps<{ task?: Task | null; leadId?: string | null; defaultAssigneeId?: string | null }>();
+// Create (optionally for a given lead) or edit a task. Agents create tasks for themselves only;
+// owners/managers can assign any active member (the backend re-checks lead access for agents).
+const props = withDefaults(
+    defineProps<{ task?: Task | null; leadId?: string | null; defaultType?: TaskType; defaultAssignee?: string | null }>(),
+    { task: null, leadId: null, defaultType: "follow_up", defaultAssignee: null }
+);
 const emit = defineEmits<{ (e: "saved", task: Task): void; (e: "close"): void }>();
 
 const { t } = useLocaleSettings();
+const { message } = useErrorMessage();
 const { can } = useAuthorization();
+const auth = useAuthStore();
 const queryClient = useQueryClient();
-const { memberOptions } = useActiveMembers();
-const typeOptions = useOptions("taskType", TASK_TYPES);
-const priorityOptions = useOptions("priority", PRIORITIES);
-
-const tomorrowMorning = () => {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  d.setHours(10, 0, 0, 0);
-  return d;
-};
+const { memberOptions } = useMembers();
+const typeOptions = useOptions("taskTypes", TASK_TYPES);
+const priorityOptions = useOptions("priorities", TASK_PRIORITIES);
+const statusOptions = useOptions("taskStatuses", TASK_STATUSES);
+const canAssignOthers = computed(() => can(P.tasksAssignOthers));
+const isEdit = computed(() => !!props.task);
 
 const schema = computed(() =>
     yup.object({
-      title: yup.string().trim().required(t("validations.required", { field: t("fields.title") })).max(160),
-      type: yup.string().required(),
-      priority: yup.string().required(),
-      dueDate: yup.date().typeError(t("validations.required", { field: t("fields.dueDate") })).required(t("validations.required", { field: t("fields.dueDate") })),
-      dueTime: yup.date().typeError(t("validations.required", { field: t("fields.dueTime") })).required(t("validations.required", { field: t("fields.dueTime") })),
+      title: yup.string().trim().required(t("validation.required")).max(200, t("validation.maxLength", { max: 200 })),
+      type: yup.string().oneOf([...TASK_TYPES]).required(t("validation.required")),
+      lead_id: yup.string().required(t("validation.required")),
+      assigned_to: yup.string().required(t("validation.required")),
+      due_at: yup.string().required(t("validation.required")),
+      priority: yup.string().oneOf([...TASK_PRIORITIES]).required(),
+      status: yup.string().oneOf([...TASK_STATUSES]).required(),
+      description: yup.string().nullable().max(5000, t("validation.maxLength", { max: 5000 })),
     })
 );
 
-const due = props.task ? new Date(props.task.dueAt) : tomorrowMorning();
-const { handleSubmit } = useForm<any>({
+const { handleSubmit, isSubmitting } = useForm({
   validationSchema: schema,
   initialValues: {
-    title: props.task?.title ?? "",
-    type: props.task?.type ?? "call",
+    title: props.task?.title ?? (props.defaultType === "follow_up" ? t("tasks.defaultFollowUpTitle") : ""),
+    type: props.task?.type ?? props.defaultType,
+    lead_id: props.task?.lead_id ?? props.leadId ?? "",
+    assigned_to: props.task?.assigned_to ?? (canAssignOthers.value ? props.defaultAssignee : null) ?? auth.userId ?? "",
+    due_at: toLocalInput(props.task?.due_at ?? tomorrowMorning()),
     priority: props.task?.priority ?? "medium",
-    assigneeId: props.task?.assignee?.id ?? props.defaultAssigneeId ?? null,
-    dueDate: due,
-    dueTime: due,
-    notes: props.task?.notes ?? "",
+    status: props.task?.status ?? "pending",
+    description: props.task?.description ?? "",
   },
 });
+const error = ref("");
 
-const { mutate, isPending } = useMutate({
-  mutationKey: ["save-task"],
-  mutationFn: (payload: any) =>
-      props.task ? apiUpdateTask(props.task.id, payload) : props.leadId ? apiCreateLeadTask(props.leadId, payload) : apiCreateTask(payload),
-});
-
-const onSubmit = handleSubmit((v: any) => {
-  const dueAt = new Date(v.dueDate);
-  const time = new Date(v.dueTime);
-  dueAt.setHours(time.getHours(), time.getMinutes(), 0, 0);
-  const payload: Record<string, any> = { title: v.title.trim(), type: v.type, priority: v.priority, dueAt: dueAt.toISOString(), notes: v.notes || null };
-  if (can(P.tasksViewAll) && v.assigneeId) payload.assigneeId = v.assigneeId;
-  mutate(payload, {
-    onSuccess: (res: any) => {
-      toast.success(t("messages.saved"));
-      ["tasks", "leads", "dashboard"].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
-      emit("saved", res.data);
-    },
-  });
+const onSubmit = handleSubmit(async (v) => {
+  error.value = "";
+  const payload = {
+    title: v.title,
+    type: v.type as TaskType,
+    assigned_to: v.assigned_to,
+    due_at: fromLocalInput(v.due_at)!,
+    priority: v.priority as Task["priority"],
+    status: v.status as Task["status"],
+    description: v.description || null,
+  };
+  try {
+    const task = isEdit.value
+        ? await taskService.update(props.task!.id, canAssignOthers.value ? payload : { ...payload, assigned_to: undefined })
+        : await taskService.create(auth.organizationId!, { ...payload, lead_id: v.lead_id });
+    toast.success(t("messages.saved"));
+    // tasks drive next_follow_up_at, the timeline and the overdue counters
+    ["tasks", "leads", "pipeline", "dashboard", "activities"].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
+    emit("saved", task);
+  } catch (e) {
+    error.value = message(e);
+  }
 });
 </script>
 
 <template>
-  <form class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 items-start" novalidate @submit.prevent="onSubmit">
+  <form novalidate class="grid grid-cols-1 sm:grid-cols-2 gap-x-4" @submit.prevent="onSubmit">
     <div class="sm:col-span-2">
-      <InputTextField name="title" :label="t('fields.title')" :placeholder="t('tasks.titlePlaceholder')" required />
+      <FormField name="title" :label="t('fields.title')" required />
     </div>
-    <SelectBox name="type" :label="t('fields.type')" :multi="false" :static-options="typeOptions" option-label="name" option-value="id" :placeholder="t('fields.select')" required />
-    <SelectBox name="priority" :label="t('fields.priority')" :multi="false" :static-options="priorityOptions" option-label="name" option-value="id" :placeholder="t('fields.select')" required />
-    <DatePickerField name="dueDate" :label="t('fields.dueDate')" :placeholder="t('fields.selectDate')" required />
-    <DatePickerField name="dueTime" :label="t('fields.dueTime')" :placeholder="t('fields.selectTime')" show-time-only required />
-    <div v-if="can(P.tasksViewAll)" class="sm:col-span-2">
-      <SelectBox name="assigneeId" :label="t('fields.assignee')" :multi="false" :static-options="memberOptions" option-label="name" option-value="id" filter :placeholder="t('tasks.assignToMe')" />
+    <div v-if="!leadId && !isEdit" class="sm:col-span-2">
+      <LeadPicker name="lead_id" :label="t('fields.lead')" />
     </div>
+    <FormField name="type" type="select" :label="t('fields.type')" :options="typeOptions" required />
+    <FormField name="priority" type="select" :label="t('fields.priority')" :options="priorityOptions" required />
+    <FormField name="due_at" type="datetime-local" :label="t('fields.dueAt')" required />
+    <FormField v-if="canAssignOthers" name="assigned_to" type="select" :label="t('fields.assignedTo')" :options="memberOptions" required />
+    <FormField v-if="isEdit" name="status" type="select" :label="t('fields.status')" :options="statusOptions" required />
     <div class="sm:col-span-2">
-      <TextAreaField name="notes" :label="t('fields.notes')" :placeholder="t('fields.optional')" :rows="3" />
+      <FormField name="description" type="textarea" :label="t('fields.description')" :rows="3" />
     </div>
-    <div class="sm:col-span-2 flex justify-end gap-3 pt-2 border-t border-line">
-      <button type="button" class="details-btn-light" @click="emit('close')">{{ t("buttons.cancel") }}</button>
-      <MainButton type="submit" text="buttons.save" :loading="isPending" />
+    <p v-if="error" class="sm:col-span-2 mb-4 rounded-lg bg-danger/10 text-[#B91C1C] text-sm px-3 py-2" role="alert">{{ error }}</p>
+    <div class="sm:col-span-2 flex justify-end gap-3 pt-3 border-t border-line">
+      <button type="button" class="details-btn-light" :disabled="isSubmitting" @click="emit('close')">{{ t("buttons.cancel") }}</button>
+      <MainButton type="submit" text="buttons.save" :loading="isSubmitting" />
     </div>
   </form>
 </template>

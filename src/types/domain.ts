@@ -1,441 +1,231 @@
-// Domain contracts shared by every module. They mirror docs/API.md one-to-one:
-// the backend (and the local mock in src/mock) must return exactly these shapes.
+// Client types derived from the generated Supabase schema (src/types/database.types.ts,
+// synced from smart_lead_crm_backend with `npm run types:sync`). Column names stay snake_case
+// so a schema change shows up here as a type error instead of a silent mapping bug.
+
+import type { Database } from './database.types'
+
+type PublicTables = Database['public']['Tables']
+export type Row<T extends keyof PublicTables> = PublicTables[T]['Row']
 
 export type ID = string
+export type Locale = 'en' | 'ar'
 
-export type UserRef = { id: ID; name: string; email?: string }
+/* ===================== Enums (language-neutral keys; labels come from i18n) ===================== */
 
-export type Pagination = { page: number; pageSize: number; total: number; totalPages: number }
+export const ORGANIZATION_ROLES = ['owner', 'manager', 'agent'] as const
+export type OrganizationRole = (typeof ORGANIZATION_ROLES)[number]
 
-export type ListResponse<T> = { data: T[]; pagination: Pagination }
+export const MEMBERSHIP_STATUSES = ['invited', 'active', 'deactivated'] as const
+export type MembershipStatus = (typeof MEMBERSHIP_STATUSES)[number]
 
-export type ItemResponse<T> = { data: T; message?: string }
+export const LEAD_PURPOSES = ['buy', 'rent'] as const
+export type LeadPurpose = (typeof LEAD_PURPOSES)[number]
 
-export type ApiError = {
-  error: {
-    code: string
-    message: string
-    details?: Record<string, string[]> | Array<{ row?: number; field?: string; message: string }>
-    requestId?: string
-  }
-}
+export const PROPERTY_TYPES = [
+  'apartment', 'villa', 'townhouse', 'twin_house', 'duplex', 'penthouse', 'commercial', 'administrative', 'land', 'other',
+] as const
+export type PropertyType = (typeof PROPERTY_TYPES)[number]
+
+export const LOST_REASONS = [
+  'budget_mismatch', 'not_interested', 'unreachable', 'competitor', 'property_unavailable', 'duplicate', 'other',
+] as const
+export type LostReason = (typeof LOST_REASONS)[number]
+
+export const TASK_TYPES = ['call', 'meeting', 'send_details', 'follow_up', 'other'] as const
+export type TaskType = (typeof TASK_TYPES)[number]
+
+export const TASK_PRIORITIES = ['low', 'medium', 'high'] as const
+export type TaskPriority = (typeof TASK_PRIORITIES)[number]
+
+export const TASK_STATUSES = ['pending', 'in_progress', 'completed'] as const
+export type TaskStatus = (typeof TASK_STATUSES)[number]
+
+export const SYSTEM_ACTIVITY_TYPES = [
+  'created', 'updated', 'stage_changed', 'assigned', 'archived', 'restored',
+  'task_created', 'task_completed', 'task_reopened', 'note_added',
+] as const
+// the only types a client may insert
+export const MANUAL_ACTIVITY_TYPES = ['call', 'meeting', 'whatsapp', 'email', 'other'] as const
+export type ManualActivityType = (typeof MANUAL_ACTIVITY_TYPES)[number]
+export type ActivityType = (typeof SYSTEM_ACTIVITY_TYPES)[number] | ManualActivityType
+
+export const SUBSCRIPTION_STATUSES = ['trial', 'active', 'past_due', 'cancelled', 'expired'] as const
+export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number]
+
+export const INVITATION_STATUSES = ['pending', 'accepted', 'revoked', 'expired'] as const
+export type InvitationStatus = (typeof INVITATION_STATUSES)[number]
 
 /* ===================== Organization & access ===================== */
 
-export type RoleKey = 'platform_admin' | 'owner' | 'admin' | 'sales_manager' | 'sales_agent' | 'analyst'
+export type Organization = Row<'organizations'>
+export type Profile = Row<'profiles'>
+export type Membership = Omit<Row<'memberships'>, 'role' | 'status'> & { role: OrganizationRole; status: MembershipStatus }
 
-export type MemberStatus = 'active' | 'inactive' | 'invited'
-
-export interface LeadSettings {
-  dedupMatchFields: Array<'email' | 'phone'>
-  dedupAction: 'update' | 'skip' | 'flag'
-  requiredFields: string[]
-  lostReasons: string[]
-  defaultCountry: string
+// One organization the signed-in user can open (organization switcher)
+export interface UserOrganization {
+  role: OrganizationRole
+  organization: Pick<Organization, 'id' | 'name' | 'default_locale' | 'timezone'>
 }
 
-export interface Organization {
-  id: ID
-  name: string
-  industry: 'real_estate' | 'clinic' | 'agency' | 'other'
-  timezone: string
-  locale: 'en' | 'ar'
-  currency: string
-  businessHours: { start: string; end: string; days: number[] }
-  onboardingCompleted: boolean
-  planId: string
-  // backend-only settings (dedupe policy, lost reasons…); absent in mock mode
-  leadSettings?: LeadSettings | null
-  createdAt: string
+// A teammate: membership + public profile. Profiles carry no e-mail (see docs/INTEGRATION.md).
+export interface Member extends Membership {
+  profile: Pick<Profile, 'id' | 'full_name' | 'phone'> | null
 }
 
-// An organization the signed-in user belongs to (organization switcher)
-export interface OrganizationRef {
-  id: ID
-  name: string
-  role: RoleKey | string
+export type Invitation = Omit<Row<'invitations'>, 'token_hash' | 'role' | 'status'> & {
+  role: Exclude<OrganizationRole, 'owner'>
+  status: InvitationStatus
 }
 
-export interface CurrentUser {
-  id: ID
-  name: string
+export interface InvitationPreview {
+  organization_name: string
+  role: OrganizationRole
+  expires_at: string
+  email_matches: boolean
+}
+
+export interface InviteResult {
+  invitation_id: string
   email: string
-  phone?: string | null
-  locale?: 'en' | 'ar'
-  emailVerified: boolean
+  role: string
+  expires_at: string
+  accept_url: string
+  email_sent: boolean
 }
 
-export interface Membership {
-  id: ID
-  role: RoleKey
-  permissions: string[]
-  status: MemberStatus
+export type Plan = Row<'plans'>
+export type Subscription = Omit<Row<'subscriptions'>, 'status'> & { status: SubscriptionStatus }
+export type AuditLog = Row<'audit_logs'>
+
+/* ===================== CRM ===================== */
+
+export type PipelineStage = Row<'pipeline_stages'>
+export type LeadSource = Row<'lead_sources'>
+
+export type Lead = Omit<Row<'leads'>, 'purpose' | 'property_type' | 'lost_reason'> & {
+  purpose: LeadPurpose | null
+  property_type: PropertyType | null
+  lost_reason: LostReason | null
 }
 
-export interface MeResponse {
-  user: CurrentUser
-  organization: Organization
-  membership: Membership
-  organizations?: OrganizationRef[]
+// Client-editable lead fields (create_lead `p_lead` keys / leads update grant)
+export interface LeadInput {
+  full_name: string
+  phone: string
+  email?: string | null
+  source_id?: string | null
+  assigned_to?: string | null
+  stage_id?: string | null
+  purpose?: LeadPurpose | null
+  property_type?: PropertyType | null
+  preferred_locations?: string[]
+  budget_min?: number | null
+  budget_max?: number | null
+  bedrooms?: number | null
+  expected_delivery_date?: string | null
+  description?: string | null
 }
 
-export interface Member {
-  id: ID
-  user: UserRef
-  role: RoleKey
-  roleId?: ID
-  roleName?: string
-  isAvailable?: boolean
-  title?: string
-  status: MemberStatus
-  specialties: string[]
-  lastActiveAt: string | null
-  joinedAt: string
+export interface DuplicateLead {
+  id: string
+  full_name: string
+  stage_id: string
+  assigned_to: string | null
+  created_at: string
 }
 
-export interface Invitation {
-  id: ID
-  email: string
-  role: RoleKey
-  inviteLink?: string | null
-  status: 'pending' | 'accepted' | 'revoked' | 'expired'
-  expiresAt: string
-  invitedBy: UserRef
-  createdAt: string
+export interface DuplicateReport {
+  phone_normalized: string
+  total: number
+  leads: DuplicateLead[]
 }
 
-export interface Session {
-  id: ID
-  userAgent: string
-  ip: string
-  current: boolean
-  lastSeenAt: string
-  createdAt: string
+export type Task = Omit<Row<'tasks'>, 'type' | 'priority' | 'status'> & {
+  type: TaskType
+  priority: TaskPriority
+  status: TaskStatus
 }
 
-/* ===================== Leads ===================== */
+export type TaskWithLead = Task & { lead: Pick<Lead, 'id' | 'full_name' | 'phone'> | null }
 
-export type Priority = 'low' | 'medium' | 'high' | 'urgent'
-
-export type StageType = 'open' | 'won' | 'lost'
-
-export interface PipelineStage {
-  id: ID
-  name: string
-  key: string
-  type: StageType
-  position: number
-  color: string
-  // Creates this task automatically when a lead enters the stage (PRD 3.3)
-  autoTask: { enabled: boolean; title: string; type: TaskType; dueInHours: number } | null
-}
-
-export interface LeadSource {
-  id: ID
-  key?: string
-  name: string
-  type: 'website' | 'ads' | 'social' | 'referral' | 'phone' | 'walk_in' | 'import' | 'api' | 'other'
-  active: boolean
-}
-
-export interface Tag {
-  id: ID
-  name: string
-  color?: string
-}
-
-export interface CustomFieldDefinition {
-  id: ID
-  key: string
-  label: string
-  fieldType: 'text' | 'number' | 'select' | 'multi_select' | 'date' | 'boolean'
-  options: string[]
-  isRequired: boolean
-}
-
-export type AiStatus = 'pending' | 'suggested' | 'needs_review' | 'confirmed' | 'rejected'
-
-export interface LeadAiInsights {
-  status: AiStatus
-  classification: string
-  summary: string
-  priority: Priority
-  priorityReason: string
-  suggestedReply: string
-  nextBestAction: string
-  confidence: number
-  // Values the AI inferred, kept apart from what the customer actually stated (PRD 3.5)
-  extracted: Record<string, string | number | null>
-  model: string
-  generatedAt: string
-  reviewedBy?: UserRef | null
-  // backend: one insight per kind; the panel reviews all of them together
-  insightIds?: ID[]
-}
-
-export interface Lead {
-  id: ID
-  name: string
-  email: string | null
-  phone: string | null
-  company: string | null
-  source: LeadSource | null
-  campaign: string | null
-  stage: Pick<PipelineStage, 'id' | 'name' | 'type' | 'color'> & { key?: string }
-  owner: UserRef | null
-  priority: Priority
-  tags: string[]
-  tagRefs?: Tag[]
-  message: string | null
-  customFields: Record<string, string | number | null>
-  lastContactedAt: string | null
-  nextFollowUpAt: string | null
-  doNotContact: boolean
-  needsReview?: boolean
-  marketingConsent?: boolean
-  lostReason: string | null
-  wonAt: string | null
-  lostAt: string | null
-  ai: LeadAiInsights | null
-  createdAt: string
-  updatedAt: string
-}
-
-export type ActivityType =
-  | 'created'
-  | 'updated'
-  | 'note'
-  | 'call'
-  | 'email'
-  | 'meeting'
-  | 'whatsapp'
-  | 'stage_changed'
-  | 'owner_changed'
-  | 'task_created'
-  | 'task_completed'
-  | 'ai_classified'
-  | 'automation'
-  | 'imported'
-  | 'do_not_contact'
-
-export interface LeadActivity {
-  id: ID
-  leadId: ID
-  type: ActivityType
-  actor: UserRef | null // null = system / automation
-  payload: Record<string, any>
-  createdAt: string
-}
-
-export interface DuplicateMatch {
-  lead: Pick<Lead, 'id' | 'name' | 'email' | 'phone' | 'stage' | 'owner' | 'createdAt'>
-  matchedOn: Array<'email' | 'phone'>
-}
-
-/* ===================== Tasks ===================== */
-
-export type TaskType = 'call' | 'email' | 'meeting' | 'follow_up' | 'send_quote' | 'viewing' | 'whatsapp' | 'other'
-export type TaskStatus = 'open' | 'completed' | 'cancelled'
-
-export interface Task {
-  id: ID
+export type TaskInput = {
+  lead_id: string
+  assigned_to: string
   title: string
   type: TaskType
-  status: TaskStatus
-  priority: Priority
-  dueAt: string
-  lead: Pick<Lead, 'id' | 'name'> | null
-  assignee: UserRef | null
-  outcome: string | null
-  notes: string | null
-  // true when created by an automation; such tasks are cancelled when the lead is won/lost/DNC
-  automated: boolean
-  completedAt: string | null
-  createdAt: string
+  due_at: string
+  priority: TaskPriority
+  status?: TaskStatus
+  description?: string | null
 }
 
-/* ===================== Automation ===================== */
-
-export type AutomationType =
-  | 'lead_ingestion'
-  | 'lead_assignment'
-  | 'first_response_sla'
-  | 'stale_lead_follow_up'
-  | 'stop_on_reply'
-  | 'stop_on_close'
-  | 'task_reminder'
-  | 'ai_classification'
-  | 'daily_report'
-
-export interface AutomationRule {
-  id: ID
-  type: AutomationType
-  name?: string
-  description?: string
-  enabled: boolean
-  config: Record<string, any>
-  workflowId: string // fixed n8n workflow id allowed by the backend ('' when not exposed)
-  lastRunAt: string | null
-  lastRunStatus: RunStatus | null
-  lastError?: string | null
-  runCount: number
-  failureCount: number
-  updatedAt: string
-}
-
-export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'skipped'
-
-export interface AutomationRun {
-  id: ID
-  rule: (Pick<AutomationRule, 'id' | 'type'> & { name?: string }) | null
-  status: RunStatus
-  trigger: string
-  lead: Pick<Lead, 'id' | 'name'> | null
-  eventId: string
-  attempt: number
-  steps: Array<{ name: string; status: RunStatus; message?: string; durationMs: number }>
-  error: string | null
-  input?: Record<string, any> | null
-  output?: Record<string, any> | null
-  durationMs?: number | null
-  startedAt: string
-  finishedAt: string | null
-}
-
-/* ===================== Integrations ===================== */
-
-export type IntegrationProvider =
-  | 'website_form'
-  | 'email'
-  | 'csv_import'
-  | 'api'
-  | 'google_sheets'
-  | 'external_crm'
-  | 'calendar'
-  | 'whatsapp_business'
-  | 'ad_leads'
-
-export interface Integration {
-  id: ID
-  provider: IntegrationProvider
-  status: 'connected' | 'disconnected' | 'error' | 'expired' | 'coming_soon'
-  priority: 'core' | 'later' | 'future'
-  config: Record<string, any> // never contains secrets, only masked previews
-  displayName?: string
-  endpointUrl?: string | null
-  lastSyncAt: string | null
-  lastError: string | null
-  eventsLast7d: number
-}
-
-/* ===================== Notifications ===================== */
-
-export type NotificationType =
-  | 'lead_assigned'
-  | 'task_due'
-  | 'follow_up_overdue'
-  | 'uncontacted_lead'
-  | 'unassigned_lead'
-  | 'integration_failed'
-  | 'import_failed_rows'
-  | 'import_finished'
-  | 'automation_finished'
-  | 'automation_failed'
-  | 'ai_review_needed'
-  | 'daily_report'
-  | 'usage_limit'
-
-export interface AppNotification {
-  id: ID
-  type: NotificationType
-  title: string
-  body: string
-  // named route (mock) or an in-app path such as "/leads/<id>" (backend)
-  link: { name: string; params?: Record<string, string> } | string | null
-  readAt: string | null
-  createdAt: string
-}
-
-export type NotificationPreferences = Partial<Record<NotificationType, { inApp: boolean; email: boolean }>>
-
-/* ===================== Billing & audit ===================== */
-
-export interface Plan {
-  id: string
-  code: string
-  name: string
-  priceMonthly: number
-  currency: string
-  limits: Record<string, number>
-}
-
-export interface Subscription {
-  plan: { id: string; code?: string; name: string; priceMonthly: number; currency: string }
-  status: 'trialing' | 'active' | 'past_due' | 'cancelled'
-  currentPeriodEnd: string
-  usage: Array<{ key: string; used: number; limit: number }>
-}
-
-export interface AuditLog {
-  id: ID
-  actor: UserRef | null
-  action: string
-  entityType: string
-  entityId: string | null
+export type Note = Row<'notes'>
+export type Activity = Omit<Row<'activities'>, 'type' | 'metadata'> & {
+  type: ActivityType
   metadata: Record<string, any>
-  ip: string | null
-  createdAt: string
 }
 
-/* ===================== Dashboard & reports ===================== */
+/* ===================== Dashboard ===================== */
 
 export interface DashboardSummary {
   period: { from: string; to: string }
-  kpis: {
-    newLeads: number
-    notFollowedUp: number
-    tasksDue: number
-    tasksOverdue: number
-    qualified: number
-    won: number
-    lost: number
-    conversionRate: number
-    avgFirstResponseMinutes: number | null
-  }
-  conversionDefinition: string
-  bySource: Array<{ source: string; leads: number; won: number }>
-  team: Array<{ user: UserRef; assigned: number; contacted: number; won: number; overdueTasks: number }>
-  needsAttention: Array<{ kind: 'uncontacted' | 'overdue_task' | 'needs_review'; lead: Pick<Lead, 'id' | 'name'>; detail: string; at: string }>
-  recentActivity: Array<LeadActivity & { lead: Pick<Lead, 'id' | 'name'> }>
+  scope: 'organization' | 'own'
+  total_active_leads: number
+  new_leads: number
+  won_leads: number
+  lost_leads: number
+  overdue_follow_ups: number
+  conversion_rate: number | null
+  leads_by_stage: Array<{ stage_id: string; key: string; name: string; sort_order: number; is_won: boolean; is_lost: boolean; count: number }>
+  leads_by_source: Array<{ source_id: string | null; name: string | null; count: number }>
+  leads_by_agent?: Array<{ user_id: string; full_name: string | null; role: OrganizationRole; active_leads: number; new_leads: number; won_leads: number }>
 }
 
-export interface ReportsResponse {
-  period: { from: string; to: string }
-  definitions: Record<string, string>
-  funnel: Array<{ stage: string; type: StageType; count: number }>
-  bySource: Array<{ source: string; leads: number; qualified: number; won: number; conversionRate: number }>
-  byCampaign: Array<{ campaign: string; leads: number; won: number; conversionRate: number }>
-  team: Array<{ user: UserRef; assigned: number; won: number; lost: number; conversionRate: number; avgFirstResponseMinutes: number | null }>
-  lostReasons: Array<{ reason: string; count: number }>
-  responseTime: { medianMinutes: number | null; within15m: number; within1h: number; over1h: number; never: number }
+/* ===================== Lists ===================== */
+
+export interface Page<T> {
+  data: T[]
+  total: number
+  page: number
+  pageSize: number
 }
 
-export interface ImportPreviewRow {
-  row: number
-  values: Record<string, string>
-  status: 'valid' | 'duplicate' | 'invalid'
-  errors: string[]
-  duplicateOf?: Pick<Lead, 'id' | 'name'>
+/* ===================== Automation (n8n) ===================== */
+
+// Columns members may read (intake_key_hash and the round-robin cursor are server-only)
+export const AUTOMATION_SETTINGS_COLUMNS =
+  'organization_id, auto_assign_enabled, assignment_strategy, first_contact_task_enabled, first_contact_minutes, ' +
+  'sla_alert_enabled, sla_minutes, stale_lead_enabled, stale_days, task_reminders_enabled, scoring_enabled, ' +
+  'daily_report_enabled, daily_report_hour, email_notifications_enabled, intake_enabled, intake_source_id, ' +
+  'intake_key_hint, updated_by, created_at, updated_at'
+
+export const ASSIGNMENT_STRATEGIES = ['round_robin', 'least_loaded'] as const
+export type AssignmentStrategy = (typeof ASSIGNMENT_STRATEGIES)[number]
+
+export type AutomationSettings = Omit<
+  Row<'automation_settings'>,
+  'intake_key_hash' | 'last_assigned_user_id' | 'last_daily_report_on' | 'assignment_strategy'
+> & { assignment_strategy: AssignmentStrategy }
+
+export type AutomationSettingsPatch = Partial<
+  Pick<
+    AutomationSettings,
+    | 'auto_assign_enabled' | 'assignment_strategy' | 'first_contact_task_enabled' | 'first_contact_minutes'
+    | 'sla_alert_enabled' | 'sla_minutes' | 'stale_lead_enabled' | 'stale_days' | 'task_reminders_enabled'
+    | 'scoring_enabled' | 'daily_report_enabled' | 'daily_report_hour' | 'email_notifications_enabled'
+    | 'intake_enabled' | 'intake_source_id'
+  >
+>
+
+export type AutomationRun = Omit<Row<'automation_runs'>, 'status' | 'summary'> & {
+  status: 'success' | 'failed' | 'skipped'
+  summary: Record<string, unknown>
 }
 
-export interface ImportJob {
-  id: ID
-  status: 'preview' | 'processing' | 'completed' | 'completed_with_errors' | 'failed' | 'canceled'
-  fileName: string
-  totalRows: number
-  created: number
-  updated: number
-  skipped: number
-  failed: Array<{ row: number; message: string }>
-  createdAt: string
+export type LeadTemperature = 'hot' | 'warm' | 'cold'
+export type LeadInsight = Omit<Row<'lead_insights'>, 'temperature' | 'signals'> & {
+  temperature: LeadTemperature
+  signals: string[]
 }
+
+export type AppNotification = Omit<Row<'notifications'>, 'data'> & { data: Record<string, any> }

@@ -8,53 +8,43 @@ import { createPinia } from 'pinia'
 import Aura from '@primevue/themes/aura'
 import { definePreset } from '@primevue/themes'
 import i18n from '@/plugins/i18n'
-import router from "@/router";
+import router from "@/app/router";
 
-// Aura re-tinted to the LeadFlow palette so PrimeVue internals (focus, selected, checked) match our tokens
-const LeadFlowPreset = definePreset(Aura, {
+// Aura re-tinted to the design tokens (frontend spec §3) so PrimeVue internals match
+const SmartLeadPreset = definePreset(Aura, {
   semantic: {
     primary: {
-      50: '#F1F2FF',
-      100: '#E6E8FE',
-      200: '#D7DAFD',
-      300: '#BDC1FB',
-      400: '#9CA2F8',
-      500: '#4F5BEA',
-      600: '#4651DB',
-      700: '#3D47C2',
-      800: '#2E3592',
-      900: '#1F2563',
-      950: '#0E1233'
+      50: '#EFF6FF',
+      100: '#DBEAFE',
+      200: '#BFDBFE',
+      300: '#93C5FD',
+      400: '#60A5FA',
+      500: '#3B82F6',
+      600: '#2563EB',
+      700: '#1D4ED8',
+      800: '#1E40AF',
+      900: '#1E3A8A',
+      950: '#172554'
     },
     formField: {
-      borderRadius: '5px',
-      paddingX: '0.625rem',
+      borderRadius: '8px',
+      paddingX: '0.75rem',
       paddingY: '0.5rem'
     },
     colorScheme: {
       light: {
-        formField: {
-          borderColor: '#E6E8F1',
-          hoverBorderColor: '#BDC1FB',
-          focusBorderColor: '#4F5BEA',
-          color: '#0E1233',
-          placeholderColor: '#9499B8'
-        }
-      },
-      dark: {
         primary: {
-          color: '#7C83F5',
-          contrastColor: '#0E1233',
-          hoverColor: '#9CA2F8',
-          activeColor: '#BDC1FB'
+          color: '#2563EB',
+          contrastColor: '#FFFFFF',
+          hoverColor: '#1D4ED8',
+          activeColor: '#1E40AF'
         },
         formField: {
-          background: '#0E1233',
-          borderColor: '#222852',
-          hoverBorderColor: '#4048AA',
-          focusBorderColor: '#7C83F5',
-          color: '#FFFFFF',
-          placeholderColor: '#6E749B'
+          borderColor: '#E2E8F0',
+          hoverBorderColor: '#93C5FD',
+          focusBorderColor: '#2563EB',
+          color: '#0F172A',
+          placeholderColor: '#64748B'
         }
       }
     }
@@ -64,9 +54,10 @@ const LeadFlowPreset = definePreset(Aura, {
 export function globalPlugins(app: App<Element>) {
   app.use(PrimeVue, {
     theme: {
-      preset: LeadFlowPreset,
+      preset: SmartLeadPreset,
       options: {
-        darkModeSelector: '.dark'
+        // light theme only in V1
+        darkModeSelector: false
       }
     }
   })
