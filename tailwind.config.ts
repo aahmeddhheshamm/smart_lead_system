@@ -27,50 +27,30 @@ const colors = {
     700: "rgba(var(--gray-700))",
     800: "rgba(var(--gray-800))",
   },
-  brand: {
-    navy: "rgba(var(--brand-navy))",
-    cyan: "rgba(var(--brand-cyan))",
-    sky: "rgba(var(--brand-sky))",
-    blue: "rgba(var(--brand-blue))",
-    indigo: "rgba(var(--brand-indigo))",
-    violet: "rgba(var(--brand-violet))",
-  },
   heading: "rgba(var(--heading))",
   line: "rgba(var(--line))",
   tableHeader: "rgba(var(--table-header))",
   dashboardBg: "rgba(var(--dashboardBg))",
+  // semantic tokens (frontend spec §3)
+  success: '#16A34A',
+  warning: '#F59E0B',
+  danger: '#DC2626',
   errors: {
-    100: '#ba1a1a',
-    200: '#CF3030',
-    400: "#F85A40",
-    300:"#CE3636"
-
-  },
-  status: {
-    inProgress: '#E6A519',
-    pending: '#FF7733',
-    return: "#B80FEB",
-    bgActive: "#E8F4EC",
-    active: "#1C903D",
-    success: "#01A66F",
-    failed: "#F5000A",
-    bgBlocked: "#FCE8E8",
-    blocked: "#E61919",
-
+    100: '#DC2626',
+    200: '#B91C1C',
+    300: '#DC2626',
+    400: '#EF4444',
   },
 }
 export default {
   content: ['./index.html', './src/**/*.{js,ts,jsx,tsx,vue}'],
-  darkMode: 'class',
-  theme: {
+    theme: {
     extend: {
       colors,
-      // the logo's cyan -> blue -> violet sweep
-      backgroundImage: {
-        'brand-gradient': 'linear-gradient(135deg, rgb(var(--brand-cyan)) 0%, rgb(var(--brand-blue)) 50%, rgb(var(--brand-violet)) 100%)',
-      },
       borderRadius: {
-        DEFAULT: '5px',
+        DEFAULT: '8px',
+        lg: '10px',
+        xl: '12px',
       },
       container: {
         center: true,
@@ -78,11 +58,6 @@ export default {
           "2xl": "7.436rem",
         },
       },
-      fontFamily: {
-        Roboto: ['Roboto', 'Cairo', 'sans-serif'],
-        Lexend: ['Lexend', 'sans-serif'],
-        Cairo: ['Cairo', 'sans-serif']
-      }
     }
   },
   plugins: []

@@ -1,62 +1,61 @@
 <script setup lang="ts">
+import { computed, ref } from "vue";
+import { useForm } from "vee-validate";
+import { useRoute, useRouter } from "vue-router";
+import FormField from "@/components/form/FormField.vue";
+import PasswordField from "@/components/form/PasswordField.vue";
 import MainButton from "@/components/buttons/MainButton.vue";
-import InputTextField from "@/components/form/InputTextField.vue";
-import InputPasswordField from "@/components/form/InputPasswordField.vue";
-import { useLocaleSettings } from "@/composables/useLocaleSettings.ts";
-import { useLoginForm } from "@/modules/auth/composables/useLoginForm.ts";
+import { useLocaleSettings } from "@/composables/useLocaleSettings";
+import { useErrorMessage } from "@/composables/useErrorMessage";
+import { useAuthStore } from "@/store/auth";
+import { safeRedirect } from "@/app/router/guards";
+import { loginSchema } from "@/modules/auth/schemas";
 
 const { t } = useLocaleSettings();
-const { onSubmit, isPending, errorMessage, setValues } = useLoginForm();
+const { message } = useErrorMessage();
+const auth = useAuthStore();
+const route = useRoute();
+const router = useRouter();
 
-const isMock = import.meta.env.VITE_USE_MOCK === "true";
-const demoAccounts = [
-  { email: "owner@nileproperties.test", role: "owner" },
-  { email: "manager@nileproperties.test", role: "sales_manager" },
-  { email: "sara@nileproperties.test", role: "sales_agent" },
-  { email: "analyst@nileproperties.test", role: "analyst" },
-];
-const useDemo = (email: string) => setValues({ email, password: "Password123!" });
+const { handleSubmit, isSubmitting } = useForm({
+  validationSchema: computed(() => loginSchema(t)),
+  initialValues: { email: "", password: "" },
+});
+const error = ref("");
+
+const onSubmit = handleSubmit(async (v) => {
+  error.value = "";
+  try {
+    await auth.signIn(v.email, v.password);
+    router.replace(safeRedirect(route.query.redirect) ?? { name: auth.hasOrganization ? "dashboard" : "onboarding" });
+  } catch (e) {
+    error.value = message(e);
+  }
+});
 </script>
 
 <template>
-  <form class="flex flex-col gap-1 w-full" novalidate @submit="onSubmit">
-    <div class="mb-6">
-      <h1 class="text-2xl font-semibold text-heading">{{ t("auth.welcomeBack") }}</h1>
-      <p class="text-sm text-neural-300 mt-1">{{ t("auth.signInSubtitle") }}</p>
+  <form novalidate @submit.prevent="onSubmit">
+    <h1 class="text-2xl mb-1">{{ t("auth.login.title") }}</h1>
+    <p class="text-sm text-neural-300 mb-6">{{ t("auth.login.subtitle") }}</p>
+
+    <p v-if="route.query.reset === '1'" class="mb-4 rounded-lg bg-success/10 text-[#15803D] text-sm px-3 py-2" role="status">{{ t("auth.reset.done") }}</p>
+    <p v-if="route.query.registered === '1'" class="mb-4 rounded-lg bg-primary-50 text-primary-600 text-sm px-3 py-2" role="status">{{ t("auth.register.checkEmail") }}</p>
+
+    <FormField name="email" type="email" :label="t('fields.email')" autocomplete="email" inputmode="email" dir="ltr" required />
+    <PasswordField name="password" :label="t('fields.password')" autocomplete="current-password" />
+
+    <div class="flex justify-end -mt-2 mb-5">
+      <router-link :to="{ name: 'forgotPassword' }" class="text-sm font-medium text-primary-700 hover:underline">{{ t("auth.login.forgot") }}</router-link>
     </div>
 
-    <div v-if="errorMessage" role="alert" class="mb-4 rounded border border-errors-100/30 bg-errors-100/10 px-3 py-2 text-sm text-errors-100">
-      {{ errorMessage }}
-    </div>
+    <p v-if="error" class="mb-4 rounded-lg bg-danger/10 text-[#B91C1C] text-sm px-3 py-2" role="alert">{{ error }}</p>
 
-    <InputTextField name="email" type="email" :label="t('fields.email')" required :placeholder="t('fields.enterEmail')" />
-    <InputPasswordField name="password" :label="t('fields.password')" :placeholder="t('fields.enterPassword')" required />
+    <MainButton type="submit" text="auth.login.submit" :loading="isSubmitting" class="w-full" />
 
-    <div class="flex items-center justify-end pb-5">
-      <router-link to="/forget-password" class="text-primary-700 font-medium text-sm">{{ t("auth.forgotPassword") }}</router-link>
-    </div>
-
-    <MainButton class="w-full" text="buttons.login" type="submit" :loading="isPending" />
-
-    <p class="text-sm text-center text-neural-300 mt-5">
-      {{ t("auth.noAccount") }}
-      <router-link :to="{ name: 'register' }" class="text-primary-700 font-medium">{{ t("auth.createWorkspace") }}</router-link>
+    <p class="mt-6 text-sm text-center text-neural-300">
+      {{ t("auth.login.noAccount") }}
+      <router-link :to="{ name: 'register', query: route.query.redirect ? { redirect: route.query.redirect } : {} }" class="font-medium text-primary-700 hover:underline">{{ t("auth.login.register") }}</router-link>
     </p>
-
-    <div v-if="isMock" class="mt-6 rounded border border-dashed border-line p-3">
-      <p class="text-xs font-semibold text-heading mb-2">{{ t("auth.demoAccounts") }}</p>
-      <div class="flex flex-wrap gap-2">
-        <button
-            v-for="acc in demoAccounts"
-            :key="acc.email"
-            type="button"
-            class="text-xs px-2 py-1 rounded bg-primary-50 text-primary-700 hover:bg-primary-100"
-            @click="useDemo(acc.email)"
-        >
-          {{ t(`roles.${acc.role}`) }}
-        </button>
-      </div>
-      <p class="text-[11px] text-neural-300 mt-2">{{ t("auth.demoHint") }}</p>
-    </div>
   </form>
 </template>

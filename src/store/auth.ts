@@ -1,93 +1,195 @@
 import { defineStore } from 'pinia'
-import type { CurrentUser, Membership, MeResponse, Organization, OrganizationRef } from '@/types/domain'
-import { STORAGE } from '@/InterceptorHelper'
-import { apiLogout, apiSwitchOrganization, getMe } from '@/modules/auth/api'
+import type { User } from '@supabase/supabase-js'
+import { queryClient } from '@/app/queryClient'
+import { permissionsFor, type Permission } from '@/config/permissions'
+import {
+  authService,
+  organizationService,
+  profileService,
+  subscriptionAllowsWrites,
+  subscriptionService,
+  toAppError,
+} from '@/services/api'
+import type { Locale, Organization, OrganizationRole, Plan, Profile, Subscription, UserOrganization } from '@/types/domain'
+import { applyLocale, storedLocale } from '@/plugins/i18n'
+import { setDisplayTimeZone } from '@/utils'
+
+export const ACTIVE_ORG_KEY = 'smartlead.activeOrg'
 
 interface AuthState {
-  token: string | null
-  user: CurrentUser | null
+  user: Pick<User, 'id' | 'email'> | null
+  profile: Profile | null
+  organizations: UserOrganization[]
   organization: Organization | null
-  membership: Membership | null
-  organizations: OrganizationRef[]
-  loaded: boolean
+  subscription: (Subscription & { plan: Plan | null }) | null
+  // true once the session (and the organization context, if signed in) has been resolved
+  ready: boolean
+  // signed in on this device, but the organization context could not be loaded (no connection)
+  offline: boolean
 }
 
-export const useAuthStore = defineStore('authUser', {
+let initPromise: Promise<void> | null = null
+
+export const useAuthStore = defineStore('auth', {
   state: (): AuthState => ({
-    token: localStorage.getItem(STORAGE.token),
     user: null,
-    organization: null,
-    membership: null,
+    profile: null,
     organizations: [],
-    loaded: false,
+    organization: null,
+    subscription: null,
+    ready: false,
+    offline: false,
   }),
 
   getters: {
-    isAuthenticated: (state) => !!state.token,
-    username: (state) => state.user?.name ?? '',
-    userId: (state) => state.user?.id,
-    role: (state) => state.membership?.role,
-    permissions: (state) => state.membership?.permissions ?? [],
-    // anyOf: true when the member holds at least one of the given permissions
-    can: (state) => (...anyOf: string[]) =>
-      !anyOf.length || anyOf.some((p) => (state.membership?.permissions ?? []).includes(p)),
+    isAuthenticated: (s) => !!s.user,
+    userId: (s) => s.user?.id ?? null,
+    email: (s) => s.user?.email ?? '',
+    displayName: (s) => s.profile?.full_name || s.user?.email || '',
+    organizationId: (s) => s.organization?.id ?? null,
+    hasOrganization: (s) => !!s.organization,
+    role(s): OrganizationRole | null {
+      return s.organizations.find((o) => o.organization.id === s.organization?.id)?.role ?? null
+    },
+    permissions(): readonly Permission[] {
+      return permissionsFor(this.role)
+    },
+    // anyOf: true when the member holds at least one of the given capabilities
+    can() {
+      return (...anyOf: string[]) => !anyOf.length || anyOf.some((p) => this.permissions.includes(p as Permission))
+    },
+    // false when the subscription has lapsed and the organization is read-only
+    canWrite: (s) => subscriptionAllowsWrites(s.subscription),
+    timezone: (s) => s.organization?.timezone || 'Africa/Cairo',
   },
 
   actions: {
-    // The backend adapter has already stored the JWT pair; the mock hands back a `token`
-    setSession(res: { token?: string } & MeResponse) {
-      if (res.token) localStorage.setItem(STORAGE.token, res.token)
-      this.token = localStorage.getItem(STORAGE.token)
-      this.setMe(res)
+    // Resolves the session once per page load; the router guard awaits it
+    init(): Promise<void> {
+      if (!initPromise) {
+        initPromise = (async () => {
+          let session: Awaited<ReturnType<typeof authService.getSession>> = null
+          try {
+            session = await authService.getSession()
+            if (session?.user) await this.loadContext(session.user)
+            this.offline = false
+          } catch (e) {
+            // keep a saved session when only the network failed; the offline screen offers a retry
+            if (session?.user && toAppError(e).code === 'NETWORK_ERROR') this.offline = true
+            else this.reset()
+          } finally {
+            this.ready = true
+          }
+        })()
+      }
+      return initPromise
     },
 
-    setMe(me: MeResponse) {
-      this.user = me.user
-      this.organization = me.organization
-      this.membership = me.membership
-      this.organizations = me.organizations ?? []
-      this.loaded = true
-    },
+    async loadContext(user: Pick<User, 'id' | 'email'>) {
+      this.user = { id: user.id, email: user.email }
+      const [profile, organizations] = await Promise.all([
+        profileService.get(user.id),
+        organizationService.listMine(user.id),
+      ])
+      this.profile = profile
+      this.organizations = organizations
 
-    // Loads the session once per page load; the router guard awaits it before permission checks
-    async isAuth() {
-      if (this.loaded) return true
-      try {
-        const res = await getMe()
-        this.setMe(res.data)
-        return true
-      } catch {
-        return false
+      // the user's saved language wins over the device default once they sign in
+      const pref = profile?.preferred_locale as Locale | undefined
+      if (pref && pref !== storedLocale()) applyLocale(pref)
+
+      const saved = localStorage.getItem(ACTIVE_ORG_KEY)
+      const active = organizations.find((o) => o.organization.id === saved) ?? organizations[0]
+      if (active) await this.activateOrganization(active.organization.id)
+      else {
+        this.organization = null
+        this.subscription = null
       }
     },
 
-    // Re-scopes every request to another organization (X-Organization-ID) and reloads the app state
+    async activateOrganization(id: string) {
+      const [organization, subscription] = await Promise.all([
+        organizationService.get(id),
+        subscriptionService.get(id).catch(() => null),
+      ])
+      this.organization = organization
+      this.subscription = subscription
+      setDisplayTimeZone(organization.timezone)
+      localStorage.setItem(ACTIVE_ORG_KEY, id)
+    },
+
+    // Offline screen "retry": resolve the session again
+    async retryInit() {
+      initPromise = null
+      this.ready = false
+      await this.init()
+    },
+
+    async signIn(email: string, password: string) {
+      await this.startSession(await authService.signIn(email, password))
+    },
+
+    // A session that began outside signIn (sign-up without e-mail confirmation): drop anything
+    // cached for a previous user, then load this user's profile and organizations
+    async startSession(user: Pick<User, 'id' | 'email'>) {
+      queryClient.clear()
+      this.offline = false
+      await this.loadContext(user)
+      this.ready = true
+    },
+
+    // Re-reads memberships (after creating or joining an organization) and opens `preferId`
+    async refreshOrganizations(preferId?: string) {
+      if (!this.user) return
+      if (preferId) localStorage.setItem(ACTIVE_ORG_KEY, preferId)
+      await this.loadContext(this.user)
+    },
+
     async switchOrganization(id: string) {
-      const res = await apiSwitchOrganization(id)
-      this.setMe(res.data)
-      window.location.assign('/dashboard')
+      if (id === this.organization?.id) return
+      // never render one organization's cached rows inside another
+      queryClient.clear()
+      await this.activateOrganization(id)
     },
 
-    async logout() {
+    async refreshSubscription() {
+      if (this.organization) this.subscription = await subscriptionService.get(this.organization.id).catch(() => this.subscription)
+    },
+
+    async updateProfile(patch: Partial<Pick<Profile, 'full_name' | 'phone' | 'preferred_locale'>>) {
+      if (!this.user) return
+      this.profile = await profileService.update(this.user.id, patch)
+    },
+
+    async signOut() {
       try {
-        await apiLogout()
-      } catch {
-        // an expired/revoked session still logs out locally
+        await authService.signOut()
       } finally {
-        this.clearAuth()
+        this.clearClientState()
+        this.$router?.push({ name: 'login' })
       }
     },
 
-    clearAuth() {
-      this.token = null
+    // Called on sign-out and when the session ends elsewhere (expired / revoked)
+    clearClientState() {
+      queryClient.clear()
+      localStorage.removeItem(ACTIVE_ORG_KEY)
+      try {
+        Object.keys(sessionStorage)
+          .filter((k) => k.startsWith('smartlead.'))
+          .forEach((k) => sessionStorage.removeItem(k))
+      } catch {
+        /* storage unavailable */
+      }
+      this.reset()
+    },
+
+    reset() {
       this.user = null
-      this.organization = null
-      this.membership = null
+      this.profile = null
       this.organizations = []
-      this.loaded = false
-      localStorage.removeItem(STORAGE.token)
-      localStorage.removeItem(STORAGE.refresh)
-      this.$router?.push({ name: 'login' })
+      this.organization = null
+      this.subscription = null
     },
   },
 })

@@ -1,77 +1,40 @@
-<template>
-  <span
-      v-if="resolvedLabel"
-      class="inline-flex items-center gap-1 px-2 py-1 rounded-[4px] text-xs font-medium leading-none tracking-[0.5px] whitespace-nowrap"
-      :class="SEVERITY_CLASSES[resolvedSeverity]"
-  >
-    <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="DOT_CLASSES[resolvedSeverity]" />
-    {{ resolvedLabel }}
-  </span>
-</template>
-
 <script setup lang="ts">
 import { computed } from "vue";
-import { useI18n } from "vue-i18n";
-import { statusColor } from "@/constants/status.ts";
 
-type Severity = "success" | "danger" | "warn" | "info" | "neutral";
+// A text label with a colored dot: status is never communicated by color alone.
+type Tone = "success" | "danger" | "warn" | "info" | "neutral";
 
-const SEVERITY_CLASSES: Record<Severity, string> = {
-  success: "bg-[#E8FAF0] text-[#03C95A]",
-  danger: "bg-[#FAE7E7] text-[#E70D0D]",
-  warn: "bg-[#FFF9E9] text-[#E0A800]",
-  info: "bg-[#EBF4FF] text-[#1B84FF]",
-  neutral: "bg-[#F3F4F6] text-[#6B7280]",
+const TONES: Record<Tone, string> = {
+  success: "bg-success/10 text-[#15803D]",
+  danger: "bg-danger/10 text-[#B91C1C]",
+  warn: "bg-warning/15 text-[#B45309]",
+  info: "bg-primary-50 text-primary-600",
+  neutral: "bg-gray-200 text-neural-400",
+};
+const DOTS: Record<Tone, string> = {
+  success: "bg-success",
+  danger: "bg-danger",
+  warn: "bg-warning",
+  info: "bg-primary-700",
+  neutral: "bg-neural-200",
 };
 
-const DOT_CLASSES: Record<Severity, string> = {
-  success: "bg-[#03C95A]",
-  danger: "bg-[#E70D0D]",
-  warn: "bg-[#E0A800]",
-  info: "bg-[#1B84FF]",
-  neutral: "bg-[#6B7280]",
+// Default tone per known value; pass `tone` to override
+const DEFAULT_TONES: Record<string, Tone> = {
+  active: "success", accepted: "success", completed: "success", won: "success", trial: "info",
+  pending: "warn", invited: "info", in_progress: "info", past_due: "warn", medium: "warn",
+  deactivated: "neutral", revoked: "neutral", low: "neutral", archived: "neutral",
+  expired: "danger", cancelled: "danger", lost: "danger", high: "danger", overdue: "danger",
 };
 
-const props = withDefaults(
-    defineProps<{
-      // Raw status value coming from the API, e.g. "active", "pending_otp"
-      status?: string | null;
-      // Overrides the color bucket derived from constants/status.ts
-      severity?: Severity;
-      // Overrides the translated label derived from the status.* locale namespace
-      label?: string;
-    }>(),
-    { status: "" }
-);
+const props = withDefaults(defineProps<{ value?: string | null; label: string; tone?: Tone }>(), { value: "", tone: undefined });
 
-const { t, te } = useI18n();
-
-const key = computed(() => String(props.status ?? "").trim());
-
-const resolvedSeverity = computed<Severity>(() => {
-  if (props.severity) return props.severity;
-  const raw = key.value;
-  return (statusColor[raw] ?? statusColor[raw.toLowerCase()] ?? "neutral") as Severity;
-});
-
-// Falls back to a humanized version of the raw value ("pending_otp" -> "Pending Otp")
-// so an unmapped/untranslated status still reads cleanly instead of showing a raw key.
-const humanize = (value: string) =>
-    value
-        .replace(/[_-]+/g, " ")
-        .trim()
-        .replace(/\w\S*/g, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase());
-
-const resolvedLabel = computed(() => {
-  if (props.label) return props.label;
-  const raw = key.value;
-  if (!raw) return "";
-
-  if (te(`status.${raw}`)) return t(`status.${raw}`);
-
-  const lower = raw.toLowerCase();
-  if (te(`status.${lower}`)) return t(`status.${lower}`);
-
-  return humanize(raw);
-});
+const resolved = computed<Tone>(() => props.tone ?? DEFAULT_TONES[props.value ?? ""] ?? "neutral");
 </script>
+
+<template>
+  <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-medium leading-none whitespace-nowrap" :class="TONES[resolved]">
+    <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="DOTS[resolved]" aria-hidden="true" />
+    {{ label }}
+  </span>
+</template>

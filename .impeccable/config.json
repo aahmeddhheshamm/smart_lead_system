@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "oversized-h1",
+        "value": "*",
+        "files": [
+          "docs/handover/src/en.html"
+        ],
+        "createdAt": "2026-12-11T16:10:01.089Z",
+        "reason": "Claude: print-only A4 cover page; 24pt title is a normal document cover size, not a web viewport hero"
+      },
+      {
+        "rule": "oversized-h1",
+        "value": "*",
+        "files": [
+          "docs/handover/src/ar.html"
+        ],
+        "createdAt": "2026-12-11T16:10:01.113Z",
+        "reason": "Claude: print-only A4 cover page; 24pt title is a normal document cover size, not a web viewport hero"
+      }
+    ]
+  }
+}

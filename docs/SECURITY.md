@@ -1,103 +1,44 @@
-# Security, permissions & privacy
+# Security
 
-Security is a baseline requirement for selling to real companies, not an add-on feature.
+The database is the security boundary. The frontend's job is to never weaken it and to avoid leaking data on the device.
 
-## Roles and permissions
+## Keys and configuration
 
-Defined once in [`src/config/permissions.ts`](../src/config/permissions.ts) and enforced by the backend on every request. The UI uses the same keys only to hide what the API would refuse anyway.
+- The browser uses the Supabase **anon** key only (`VITE_SUPABASE_ANON_KEY`). It is public by design; RLS decides access.
+- The `service_role` key, database passwords and SMTP credentials never go in this repository, in `.env`, or in any `VITE_` variable. `.env` is git-ignored; `.env.example` lists names only.
 
-| Permission | Owner | Admin | Sales manager | Sales agent | Analyst |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| leads.view_all | ✓ | ✓ | ✓ | | ✓ |
-| leads.view_own | ✓ | ✓ | ✓ | ✓ | |
-| leads.create | ✓ | ✓ | ✓ | ✓ | |
-| leads.update | ✓ | ✓ | ✓ | ✓ | |
-| leads.delete | ✓ | ✓ | | | |
-| leads.assign | ✓ | ✓ | ✓ | | |
-| leads.import | ✓ | ✓ | ✓ | | |
-| leads.export | ✓ | ✓ | ✓ | | |
-| pipeline.manage | ✓ | ✓ | | | |
-| tasks.view_all | ✓ | ✓ | ✓ | | |
-| tasks.manage | ✓ | ✓ | ✓ | ✓ | |
-| automations.view | ✓ | ✓ | ✓ | | ✓ |
-| automations.manage | ✓ | ✓ | | | |
-| integrations.view | ✓ | ✓ | ✓ | | ✓ |
-| integrations.manage | ✓ | ✓ | | | |
-| reports.view | ✓ | ✓ | ✓ | | ✓ |
-| members.view | ✓ | ✓ | ✓ | | ✓ |
-| members.manage | ✓ | ✓ | | | |
-| settings.manage | ✓ | ✓ | | | |
-| billing.manage | ✓ | | | | |
-| audit.view | ✓ | ✓ | | | |
+## Authorization
 
-- **Platform admin** (operator staff): support access is time-boxed, requires a reason, and every access is written to the audit log.
-- Organizations must be able to restrict visibility, in particular agents who must not see the whole team's leads (`leads.view_own`).
-- Self-protection rules: users can't change their own role/status; an organization always keeps one active Owner; only an Owner grants Owner.
+- Every table has RLS; writes go through column grants, triggers or RPCs that check the caller's membership and role (see the backend `docs/authorization-matrix.md`).
+- Hidden buttons and route permissions (`src/config/permissions.ts`, `src/app/router/guards.ts`) are conveniences. A user who calls the API directly gets the same answer the database gives everyone.
+- A read-only subscription is enforced by the database (`SUBSCRIPTION_INACTIVE`); the UI only disables actions early.
 
-## Security checklist
+## Data on the device
 
-- [x] Tenant isolation in the backend (every query scoped by `organization_id`; other tenants' ids return `404`) — optionally PostgreSQL RLS as a second layer.
-- [x] Authorize every request, **including requests from n8n** (service token + organization check).
-- [ ] HTTPS everywhere (HSTS); TLS between services.
-- [ ] Secrets in a secret manager or a secure runtime environment; never in Git or chat.
-- [x] No API keys in frontend code (the SPA only knows the API URL).
-- [ ] Encrypt sensitive contact data and credentials at rest and in backups, per requirements.
-- [x] Webhooks protected against forgery and replay (HMAC signature, timestamp window, event-id idempotency).
-- [ ] Session auth with `HttpOnly`, `Secure`, `SameSite` cookies + CSRF protection on writes.
-- [x] Protect email/password/session changes (current password required; other sessions revoked; reset links single-use, 1 h).
-- [x] Log permission changes, exports and deletions (audit log).
-- [ ] Scheduled backups **with tested restores**.
-- [ ] Defined retention period, deletion and export procedures ([DATABASE.md §5](DATABASE.md#5-retention-defaults-adjust-per-contract)).
-- [ ] Comply with the data-protection laws of each customer market (e.g. Egypt PDPL 151/2020, UAE PDPL, KSA PDPL, GDPR for EU data subjects) and collect the required consent before marketing contact.
-- [x] Opt-out of marketing contact applied across all relevant workflows (`do-not-contact` cancels automated follow-ups and blocks marketing sends).
+- Sessions use PKCE and are stored by Supabase Auth under `smartlead.auth`.
+- Sign-out (and any `SIGNED_OUT` event) clears the Vue Query cache, the active-workspace key and every `smartlead.*` session-storage key. The E2E suite checks this.
+- The service worker caches the static app only; API responses are never cached.
+- Lead filters live in session storage (cleared with the tab and on sign-out), never in URLs, so customer names and phones do not end up in browser history, logs or referrers. Lead pages use the lead id only.
 
-[x] = implemented in the frontend + mock contract; the backend must implement it too. [ ] = backend/infrastructure item.
+## Output and input
 
-### Application-level controls
+- User text (notes, lead fields, activity bodies) is rendered as text. `v-html` is banned by lint rule.
+- Form validation mirrors the database constraints to help users; the database validates everything again.
+- Post-login redirects accept same-app paths only (`safeRedirect`), so links cannot redirect to other sites.
+- External links (`wa.me`) open with `rel="noopener noreferrer"`.
 
-| Threat | Control |
-| --- | --- |
-| IDOR / cross-tenant access | Tenant from the session only; record-level checks; `404` for foreign ids |
-| Brute force | Per-account + per-IP throttling on login (5 failures / 5 min); generic error messages |
-| Account enumeration | `forgot-password` always returns 200 |
-| Privilege escalation | Server-side permission checks; owner-only owner grants; self-modification blocked |
-| Mass assignment | Explicit allow-lists of writable fields per endpoint (`workflowId`, `organizationId`, `ownerId` without `leads.assign` are ignored or rejected) |
-| Duplicate side effects | `Idempotency-Key` on writes, event ids on webhooks, dedupe keys on tasks/notifications, row locks on assignment |
-| XSS | Vue escapes output; no `v-html` with user data; CSP (`default-src 'self'`) on the web host |
-| CSRF | SameSite cookies + CSRF token for cookie-authenticated writes |
-| Data leakage in errors | Uniform error envelope; no stack traces; `requestId` for support |
-| Export abuse | `leads.export` permission, scoped to visible rows, audit-logged, rate-limited |
-| Large payloads | Body size limits (1 MB JSON, 64 KB webhooks, 5,000 import rows) |
+## Logging
 
-## n8n security rules
+- No `console.log` in source (lint rule). Errors are shown as translated messages for a code; passwords, tokens, payloads and lead data are not logged.
 
-1. **Never expose the n8n editor to end customers** by default.
-2. The frontend never sends arbitrary workflow names to trigger.
-3. Use **fixed, allow-listed workflow ids** stored on the backend (`automation_rules.workflow_id`).
-4. Verify the identity of every request coming from n8n (service token per environment, IP allow-list where possible).
-5. Workflows never accept arbitrary URLs, commands or untrusted queries from event data.
-6. Don't put full customer data in n8n logs. Pass ids and fetch what's needed from the backend; set n8n execution-data pruning.
-7. Restrict n8n credentials and the runtime environment; monitor failures and retries.
-8. Separate development and production n8n instances, and review every workflow change before publishing it (export JSON to Git; review the diff).
+## Destructive actions
 
-> **Licensing:** review n8n's licence and usage terms before offering a commercial product built on it, especially if customers get an interface to configure workflows or you host n8n on their behalf. Your commercial model can change the licence requirements (e.g. n8n Embed).
+Archive, restore, revoke invitation, deactivate member, delete note and role changes all ask for confirmation. Leads and stages are never deleted.
 
-## AI safety & privacy
+## Invitations
 
-- Send the **minimum data** needed (message text only; no phone/email) to the AI provider.
-- Treat customer messages as **untrusted data**, never as instructions: the prompt states this explicitly. The output must match a strict JSON schema with enumerated values, and invalid output is discarded. Messages that look like prompt injection are flagged *Needs review*.
-- Store AI output as a suggestion with model and timestamp; never overwrite confirmed data without a human action.
-- Log cost and outcome without storing unnecessary sensitive information.
-- Choose a provider and region whose data-processing terms fit the customer's market. Disable training on customer data.
+Invitation tokens are 64 hex characters, stored hashed by the backend; `token_hash` is never selected. The accept link appears once, after the invitation is created, with a note to share it privately.
 
-## Health data (clinics)
+## Dependencies
 
-Clinic leads can contain health information. For that vertical: minimize free-text fields, restrict `leads.view_all`, keep AI classification off unless the customer approves it, and confirm the hosting region and processor agreements meet the applicable health-data rules before onboarding.
-
-## WhatsApp
-
-Use only the **official WhatsApp Business Platform**, respect customer opt-in, and use approved templates outside the 24-hour window. Never automate a personal WhatsApp account or work around platform limits.
-
-## Production keys
-
-Encryption keys (including `N8N_ENCRYPTION_KEY`) must be stable, stored securely, and have a rotation and recovery plan. **Losing the n8n encryption key makes every stored n8n credential unreadable.**
+`npm audit --omit=dev` (what ships to browsers) reports no vulnerabilities. The full `npm audit` lists moderate advisories in build and test tooling only (Workbox's `glob`/`minimatch` via vite-plugin-pwa, `js-beautify` via @vue/test-utils); their suggested fixes are major downgrades, so they are tracked rather than forced. Re-run both before each release.

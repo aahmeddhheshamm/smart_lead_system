@@ -1,18 +1,23 @@
-import { storeToRefs } from 'pinia'
+import { computed } from 'vue'
 import { useAuthStore } from '@/store/auth'
+import type { Permission } from '@/config/permissions'
 
-// UI-side permission checks. Hiding a button is a convenience only:
-// every request is authorized again by the backend.
+// UI-side capability checks (see src/config/permissions.ts). Hiding a button is a convenience
+// only: the database authorizes every request again (RLS, triggers, RPC role checks).
 export function useAuthorization() {
-  const authStore = useAuthStore()
-  const { permissions, role } = storeToRefs(authStore)
+  const auth = useAuthStore()
 
-  const can = (...anyOf: string[]) => authStore.can(...anyOf)
+  const can = (...anyOf: Permission[]) => auth.can(...anyOf)
+
+  // write actions also need a subscription that is not expired (organization read-only otherwise)
+  const canWrite = computed(() => auth.canWrite)
+  const canDo = (...anyOf: Permission[]) => auth.canWrite && can(...anyOf)
 
   return {
     can,
-    hasPermission: (action: string) => can(action),
-    role,
-    allPermissions: permissions,
+    canDo,
+    canWrite,
+    role: computed(() => auth.role),
+    userId: computed(() => auth.userId),
   }
 }

@@ -1,130 +1,104 @@
 # Backend integration
 
-The web app talks to the **LeadFlow backend** (Django + DRF, `/api/v1`). The contract is the backend's OpenAPI schema, snapshotted in [`contracts/leadflow-openapi.json`](../contracts/leadflow-openapi.json), plus the Postman collection *"LeadFlow API — Smart Lead Management & Follow-up (v1)"*.
+The app uses the Supabase project defined in `smart_lead_crm_backend` (migrations, RLS, RPCs, Edge Functions). Its contract is `docs/api-contract.md` in that repository; generated types are copied here with `npm run types:sync` into `src/types/database.types.ts`.
 
-## Run against the backend
+The browser connects with the **anon key** only. What a user can read or change is decided by Row Level Security, column grants, triggers and RPC checks in the database. The UI hides actions a role cannot take, as a convenience; it never relies on that for security.
+
+## Where each feature talks to the backend
+
+| Feature | Backend surface | Service |
+| --- | --- | --- |
+| Sign up, sign in, sign out, password reset | Supabase Auth (PKCE) | `authService` |
+| Profile | `profiles` (own row) | `profileService` |
+| Create workspace | RPC `create_organization` (seeds stages, sources, 14-day trial) | `organizationService.create` |
+| Workspaces of the user | `memberships` + `organizations` | `organizationService.listMine` |
+| Workspace settings | `organizations` update (owner) | `organizationService.update` |
+| Members | `memberships` + `profiles` embed; RPCs `change_member_role`, `deactivate_member`, `reactivate_member`, `reassign_member_work` | `memberService` |
+| Invitations | Edge Function `invite-member`; `invitations` (no `token_hash`); RPCs `revoke_invitation`, `preview_invitation`, `accept_invitation` | `invitationService` |
+| Leads list and search | `leads` select with filters, exact count, range pagination | `leadService.list` |
+| Create lead | RPC `create_lead` (duplicate warning, then `p_allow_duplicate`) | `leadService.create` |
+| Duplicate check while typing | RPC `find_duplicate_leads` | `leadService.findDuplicates` |
+| Edit lead | `leads` update of contact and requirement columns | `leadService.update` |
+| Stage change | RPC `move_lead_stage` (lost reason, deal value) | `leadService.moveStage` |
+| Assign | RPC `assign_lead` | `leadService.assign` |
+| Archive / restore | RPCs `archive_lead`, `restore_lead` | `leadService.archive/restore` |
+| Pipeline board | one `leads` query per active stage, with counts | `leadService.board` |
+| Stages, sources | `pipeline_stages`, `lead_sources` | `pipelineService`, `sourceService` |
+| Tasks | `tasks` with `lead` embed; insert, update, delete | `taskService` |
+| Notes | `notes` | `noteService` |
+| Timeline | `activities` (system rows from triggers, manual rows inserted) | `activityService` |
+| Dashboard | RPC `get_dashboard_summary`; recent leads; upcoming tasks | `dashboardService` |
+| Subscription and usage | `subscriptions` + `plans`; counts of members, pending invitations, active leads | `subscriptionService` |
+| Audit log | `audit_logs` (owner) | `auditService` |
+| Automations (Settings tab) | `automation_settings` (owner edits, manager reads); RPC `rotate_intake_key`; `automation_runs` | `automationService` |
+| Lead score card | `lead_insights`; RPC `request_lead_scoring` | `automationService` |
+| Notification bell | `notifications` (own rows, Realtime inserts) | `notificationService` |
+
+## Errors
+
+RPCs and triggers raise a stable code in the error message (`FORBIDDEN`, `VALIDATION_ERROR`, `DUPLICATE_LEAD_WARNING`, `SUBSCRIPTION_INACTIVE` and so on). `src/services/api/errors.ts` turns every failure into an `AppError` with one of those codes; raw Postgres codes are mapped too (`42501` → `FORBIDDEN`, `23514`/`23503`/`23502`/`22P02` → `VALIDATION_ERROR`, `PGRST116` → `NOT_FOUND`), and network failures become `NETWORK_ERROR`. Screens show the translated message for the code, never the database text.
+
+Two errors carry details the UI uses:
+
+- `DUPLICATE_LEAD_WARNING`: `{ phone_normalized, total, leads[] }`. The form lists the leads the user can see and offers "Create anyway".
+- `VALIDATION_ERROR` from `deactivate_member`: `{ leads, open_tasks }`. The dialog asks who takes the work over and retries with `p_reassign_to`.
+
+## Rules the UI mirrors (the database enforces them)
+
+- **Roles**: owner (everything), manager (all leads and tasks, manages agents and lead sources), agent (leads assigned to them, plus unassigned leads they created). Map in `src/config/permissions.ts`.
+- **Read-only subscription**: trial and active can write until the period ends; `past_due` has a 7-day grace period; `cancelled` and `expired` are read-only. The app shows a banner and disables write actions (`subscriptionAllowsWrites`); the database answers `SUBSCRIPTION_INACTIVE` anyway.
+- **Leads are archived, never deleted.** Moving to Lost needs a reason; Won and Lost set `closed_at`.
+- **Next follow-up** on a lead is computed by the database from its open tasks; open tasks follow a lead when it is reassigned.
+- **Phones** are normalised to E.164 by the database (`phone_normalized`, Egypt by default). The WhatsApp link uses only that value, so the client never guesses a country code.
+- **Default stages and sources** are created in the workspace language. The UI translates one by its key only while its stored name is still the seeded name, so a renamed stage keeps its new name.
+- **Activity metadata** holds ids and field names, never values; the timeline resolves names from cached stages, sources and members.
+
+## Known gaps and mismatches
+
+These are differences between what the product spec asks for and what the backend exposes today. The frontend does not invent endpoints or tables for them.
+
+| # | Gap | Effect in the app | Backend change that would close it |
+| --- | --- | --- | --- |
+| M1 | ~~Nothing writes to `notifications`.~~ Closed: n8n creates them (migration 0008). | Bell in the header, live through Realtime. | — |
+| M2 | The generated `Insert` type makes `tasks.created_by` (and `leads.created_by`) required, but clients have no grant on that column: a trigger fills it from `auth.uid()`. | `taskService.create` casts the insert payload; behaviour is correct. | Give the column a default (`auth.uid()`) so generated types mark it optional. |
+| M3 | ~~Auth `site_url` pointed at port 3000.~~ Closed locally: `site_url` is `http://localhost:5173` and `/**` of the app is allowed. Hosted projects still need the production URL. | — | Set the production URL in the dashboard. |
+| M4 | `profiles` has no e-mail and members' e-mails are not readable. | Team list shows names and phones, not e-mails. Pending invitations do show the invited e-mail. | A members view or RPC that returns e-mails to owners and managers. |
+| M5 | `preview_invitation` requires a signed-in user. | The invitation page asks visitors to sign in or register before it can show the workspace name. | Allow a limited anonymous preview (workspace name and role only). |
+| M6 | No CSV import or export endpoint. | Not offered in V1. | An Edge Function for bulk import with duplicate handling, and an export RPC that respects RLS. |
+| M7 | No colour column on `pipeline_stages`. | Colours come from the stage key (default stages) or Won/Lost flags; custom stages are grey. | Optional `color` column. |
+| M8 | Changing a plan needs the `admin-activate-subscription` function (platform admin only). | The subscription tab is read-only and tells owners to contact support. | Payment integration (out of V1 scope). |
+| M9 | Locally, invitation e-mails are not sent (`email_sent: false`). | The invite dialog always shows the accept link to share, and says when no e-mail went out. | Configure SMTP for the Edge Function in each environment. |
+
+## Automation (n8n)
+
+n8n does the background work; the browser never calls it. The database writes every lead event to an outbox and pushes it to n8n, which calls service-role-only RPCs to assign leads, create follow-up tasks, store lead scores and create notifications (and e-mails). Design, setup and production notes: `smart_lead_crm_backend/docs/automation.md`. Local setup: `npm run n8n:setup` in the backend.
+
+What the app shows:
+
+- **Settings → Automations** (owner edits, manager reads): auto-assignment and strategy, first-contact task, SLA alert, stale-lead follow-ups, task reminders, scoring, daily report hour, e-mail on/off, website intake (key shown once, endpoint and example), and the recent run log.
+- **Notification bell**: rendered from `type` + `data` in the reader's language (`notifications.types.*`); the stored English title is only a fallback.
+- **Lead score** card on the lead page, with "Score again". Signals and the next step are keys translated in `insights.*`.
+- Automated tasks carry `automation_key` and show an "Auto" badge. They are removed when the lead is closed; manual tasks are kept.
+
+`VITE_N8N_INTAKE_URL` is the public intake endpoint shown to owners (browser-safe; the key authenticates each form post).
+
+## Auth redirect URLs
+
+In the backend `supabase/config.jsonc` (local) or the Supabase dashboard (hosted), under Auth:
+
+- `site_url`: the web app URL, e.g. `http://localhost:5173` locally, `https://app.example.com` in production
+- `additional_redirect_urls`: `http://localhost:5173/**` and `https://app.example.com/**`
+
+The Edge Function `invite-member` builds accept links from its `APP_URL` secret (default `http://localhost:5173`). Set it to the production URL when deploying.
+
+## Keeping types in sync
+
+After a backend migration:
 
 ```bash
-cp .env.example .env
-# .env
-VITE_APP_API_URL=/api/v1/
-VITE_DEV_PROXY_TARGET=https://<backend-host>          # e.g. the ngrok URL
-VITE_PUBLIC_API_URL=https://<backend-host>/api/v1/    # shown to website developers
-VITE_USE_MOCK=false
-npm run dev
+# in smart_lead_crm_backend
+npm run gen:types
+# here
+npm run types:sync
+npm run type-check
 ```
-
-In development the browser calls `/api/...` on its own origin and the Vite dev server forwards it to `VITE_DEV_PROXY_TARGET` (see `vite.config.ts`). This avoids CORS preflights and **ngrok's browser warning page**, which otherwise answers browser requests with HTML instead of JSON. The backend's CORS config does not allow the `ngrok-skip-browser-warning` header, so the proxy is required for ngrok.
-
-In production, set `VITE_APP_API_URL=https://api.<domain>/api/v1/` (no proxy). The API's CORS currently answers `Access-Control-Allow-Origin: *`, which works because the app sends no cookies (`credentials: 'omit'`). Restrict it to the app's origin before launch.
-
-`VITE_USE_MOCK=true` switches back to the in-browser demo API (`src/mock`) with seeded data.
-
-## How it's wired
-
-```text
-page / component
-  └─ modules/<module>/api/index.ts      same function names in both modes
-       ├─ VITE_USE_MOCK=true  → InterceptorHelper → src/mock (demo)
-       └─ VITE_USE_MOCK=false → src/api/backend.ts → InterceptorHelper → /api/v1
-```
-
-- **`src/api/backend.ts`** is the only place that knows backend paths and field names. It maps responses into the domain types (`src/types/domain.ts`), so pages stay unchanged when the wire format changes.
-- **`src/api/normalize.ts`** accepts `{data, pagination}` (documented), DRF `{results, count}` and bare arrays.
-- **`InterceptorHelper`** adds `Authorization: Bearer <access>`, `X-Organization-ID`, `X-Request-Id`, `Accept-Language` and `Idempotency-Key`. It also handles token refresh.
-
-### Auth & tenant
-
-| Step | Call |
-| --- | --- |
-| Sign in / sign up | `POST auth/login` / `POST auth/register` → `data.tokens.{access,refresh}` stored in `localStorage` (`token`, `refreshToken`) |
-| Session | `GET auth/me` + `GET organizations` + `GET organizations/current` (with `X-Organization-ID`) → user, organization, role, permissions |
-| Active organization | Last one used on this device (`localStorage.orgId`), else the first membership. The user menu offers a switcher when there are several. |
-| Expired access token | One `POST auth/refresh` (rotation, shared by concurrent requests), then the request is replayed once. If the refresh fails, the user is signed out. |
-| Sign out | `POST auth/logout {refresh}` |
-| Password reset | Email link → `/reset-password?uid=…&token=…` → `POST auth/password/reset/confirm` |
-| Invitation | Email link → `/accept-invite?token=…` (or `/invite/:token`) → `GET invitations/lookup` → `POST invitations/accept`. Signed-in users accept with their current account. |
-| Email verification | `/verify-email?token=…` → `POST auth/email/verify`; banner with `POST auth/email/resend` |
-
-`auth/login` (and `auth/me`) return flat memberships, which the session is built from directly:
-
-```json
-{ "user": { "id": "…", "fullName": "…", "language": "ar", "emailVerified": true },
-  "memberships": [{ "organizationId": "…", "organizationName": "Demo Realty", "organizationStatus": "active",
-                    "roleId": "…", "roleKey": "owner", "roleName": "Organization Owner", "permissions": ["org.manage", "…"] }],
-  "tokens": { "access": "…", "refresh": "…", "accessExpiresAt": "…", "sessionId": "…", "tokenType": "Bearer" } }
-```
-
-Memberships of suspended/closed organizations are skipped. If `organizations/current` fails, sign-in continues with the membership data.
-
-Backend permission names are translated to the UI keys (the originals are kept): `org.manage` / `settings.lead_fields` → `settings.manage`, `roles.manage` → `members.manage`, `tasks.manage_all` → `tasks.manage` + `tasks.view_all`, any `tasks.*` → `tasks.manage`, `reports.view_team` → `reports.view` (`PERMISSION_ALIASES` in `backend.ts`). `npm run test:session` replays the real login response and checks the result.
-
-Permissions come from the membership's role (`role.permissions`). If the API doesn't return them, the frontend falls back to the default matrix in `src/config/permissions.ts` (the same keys the backend uses: `leads.view_all`, `leads.assign`, …).
-
-### Feature → endpoint map
-
-| Feature | Endpoints |
-| --- | --- |
-| Leads list / filters / export | `GET leads/`, `GET leads/export/` (see filter names below) |
-| Lead create / edit | `POST leads/` (Idempotency-Key; `409` duplicate → "Create anyway" resends with `force:true`), `PATCH leads/{id}/`, tags resolved to `tagIds` (missing tags are created via `POST tags/`) |
-| Owner / stage | `POST leads/{id}/assign/`, `POST leads/{id}/move-stage/ {stageId, lostReason}` |
-| Do-not-contact | `POST leads/{id}/consent/ {doNotContact, source:'agent'}` |
-| Bulk | `POST leads/bulk/` actions `assign`, `move_stage`, `add_tags`, `delete` |
-| Timeline / notes / calls | `GET/POST leads/{id}/activities/` |
-| AI | `GET leads/{id}/insights`, `POST leads/{id}/insights/request`, `POST insights/{id}/review {decision, apply}`. Insights arrive asynchronously (n8n); the panel polls while they are pending. |
-| CSV import | `POST leads/imports/` (multipart file + `columnMapping`) → `GET leads/imports/{id}/rows/` → `POST leads/imports/{id}/commit/ {duplicateStrategy}`; closing the wizard cancels the preview |
-| Pipeline | `GET pipeline/board`, stage CRUD + `POST pipeline/stages/reorder/` (the settings editor applies a diff) |
-| Tasks | `GET tasks/?view=today\|overdue\|upcoming\|completed&assignee=`, `GET tasks/summary/`, `complete/`, `snooze/ {until}`, `cancel/` |
-| Dashboard / reports | `GET dashboard/summary`, `GET reports/{sources,team,conversion,response-time,pipeline,lost-reasons}` |
-| Automations | `GET automations/`, `PATCH automations/{id}/ {config}`, `enable/`, `disable/`, `run-now/`, `reset-config/`, `GET automation-runs/`, `retry/` |
-| Integrations | `GET integrations`, `POST integrations/{provider}/connect\|disconnect\|test\|rotate-secret` (`email` ↔ `email_api`, `ad_leads` ↔ `meta_lead_ads`) |
-| Team | `GET members/`, `PATCH members/{id}/ {roleId}`, `activate/`, `deactivate/`, `GET roles/`, invitations `POST invitations/ {email, roleId}`, `resend/`, `revoke/` |
-| Settings | `PATCH organizations/current` (incl. `leadSettings`: dedupe rule and lost reasons), lead sources CRUD, `GET/PUT notifications/preferences` |
-| Billing | `GET billing/subscription`, `GET billing/usage`, `GET billing/plans`, `POST billing/change-plan` |
-| Audit | `GET audit-logs/` |
-
-### Value mapping
-
-| Concept | Frontend | Backend |
-| --- | --- | --- |
-| Lead name / message | `name`, `message` | `fullName`, `notes` |
-| Stage type | `type` | `kind` |
-| Task status | `cancelled` | `canceled` |
-| Run status | `succeeded`, `queued` | `success`, `pending` |
-| Rule types | `first_response_sla`, `stale_lead_follow_up` | `uncontacted_alert`, `stale_follow_up` |
-| Member status | `active` / `inactive` | `isActive` / `deactivatedAt` |
-| Notification prefs keys | `task_due` | `taskDue` |
-| Duplicate import policy | `skip` / `merge` | `skip` / `update` |
-
-## Verification status
-
-`npm run test:contract` checks that **every endpoint and method the adapter calls exists in the OpenAPI schema** (94/94 at the time of writing). It does not check payloads.
-
-Request bodies were written from the schema's request components and from the Postman collection. Responses fall into two groups:
-
-**Documented in the OpenAPI (mapped exactly):** leads, lead detail, stages, sources, tags, custom fields, tasks, members, roles, invitations, automations, automation runs, notifications, imports, audit logs, plans.
-
-**Not documented (mapped defensively, verify on first use):** `organizations`, `organizations/current`, `invitations/lookup`, `leads/{id}/insights`, `pipeline/board`, `tasks/summary`, `integrations`, `dashboard/summary`, all `reports/*`, `billing/subscription`, `billing/usage`, `notifications/unread-count`, `notifications/preferences`, `leads/{id}/activities` (the schema documents it as a lead), `leads/bulk`, `leads/check-duplicates`.
-
-In development, `expectShape()` logs a `[LeadFlow API] …` warning in the browser console the first time one of these responses doesn't contain the expected keys. Fix the matching mapper in `src/api/backend.ts`; pages need no changes.
-
-**Lead filter parameter names** other than `page`, `page_size`, `search` and `ordering` aren't in the OpenAPI either. They follow the Postman collection (`status`, `priority`, `owner`, `overdue`) and are collected in `LEAD_FILTER_PARAMS` in `backend.ts`. If a filter has no effect, rename it there.
-
-### Checklist for the first live session
-
-1. Sign in → dashboard loads; user menu shows your name, organization and role.
-2. Leads: list, search, a stage filter, create a lead, open it, log a call, move it to Lost (reason required), export CSV.
-3. Lead page → **Analyse message** → insights appear after n8n processes them → **Confirm & apply**.
-4. Pipeline drag-and-drop; Tasks (complete with follow-up, snooze).
-5. Import a small CSV with one bad row.
-6. Settings → Members (invite → link), Pipeline (rename + reorder), Lead rules.
-7. Integrations → Website form → connect → copy the secret → **Send test**.
-8. Check the console for `[LeadFlow API]` warnings and adjust mappers.
-
-### Backend notes found while integrating
-
-- The schema documents `GET leads/{id}/activities/`, `tasks/summary/` and other action endpoints as returning `LeadDetail` / `Task` (a drf-spectacular default). Annotating them with `@extend_schema(responses=…)` would let the frontend map them exactly.
-- Function-based views (`auth/*`, `organizations*`, `dashboard`, `reports`, `integrations`, `billing`) have no response schema. Annotating them would remove most of the defensive mapping.
-- CORS: add the production app origin instead of `*` once the domain is known.
-- No onboarding flag on organizations: the frontend shows the setup wizard right after sign-up only.
-- `organizations/current` has no currency field, so the currency selector is hidden in real mode.

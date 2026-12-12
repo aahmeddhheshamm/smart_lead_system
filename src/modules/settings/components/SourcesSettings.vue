@@ -1,76 +1,67 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { toast } from "vue3-toastify";
+import { computed, ref } from "vue";
 import { useQueryClient } from "@tanstack/vue-query";
-import MainButton from "@/components/buttons/MainButton.vue";
-import StatusBadge from "@/components/UI/StatusBadge.vue";
-import { useLocaleSettings } from "@/composables/useLocaleSettings.ts";
-import { useAuthorization } from "@/composables/useAuthorization.ts";
-import { useSources } from "@/composables/useLookups.ts";
+import { toast } from "vue3-toastify";
+import StateBlock from "@/components/feedback/StateBlock.vue";
+import SkeletonRows from "@/components/feedback/SkeletonRows.vue";
+import { useLocaleSettings } from "@/composables/useLocaleSettings";
+import { useAuthorization } from "@/composables/useAuthorization";
+import { useErrorMessage } from "@/composables/useErrorMessage";
+import { useOrgId, useSources } from "@/composables/useLookups";
 import { P } from "@/config/permissions";
-import { SOURCE_TYPES } from "@/constants/lead";
-import { apiCreateSource, apiDeleteSource, apiUpdateSource } from "@/modules/settings/api";
+import { sourceService } from "@/services/api";
+import type { LeadSource } from "@/types/domain";
+import ConfigList from "@/modules/settings/components/ConfigList.vue";
 
+// Owner and manager. Names are unique per organization (case-insensitive) — the database reports duplicates.
 const { t } = useLocaleSettings();
-const { can } = useAuthorization();
+const { canDo } = useAuthorization();
+const { notify } = useErrorMessage();
 const queryClient = useQueryClient();
-const { sources } = useSources();
+const orgId = useOrgId();
+const sourcesQuery = useSources();
+const editable = computed(() => canDo(P.sourcesManage));
 
-const name = ref("");
-const type = ref("other");
-const busy = ref(false);
-const refresh = () => queryClient.invalidateQueries({ queryKey: ["lead-sources"] });
+const refresh = () => queryClient.invalidateQueries({ queryKey: ["lead-sources", orgId.value] });
+const update = (id: string, patch: Partial<Pick<LeadSource, "name" | "sort_order" | "is_active">>) => sourceService.update(id, patch);
 
+const newName = ref("");
+const adding = ref(false);
 const add = async () => {
-  busy.value = true;
+  const name = newName.value.trim();
+  if (!name || adding.value) return;
+  adding.value = true;
   try {
-    await apiCreateSource({ name: name.value.trim(), type: type.value });
-    name.value = "";
-    toast.success(t("messages.saved"));
+    const sort_order = Math.max(0, ...sourcesQuery.all.value.map((s) => s.sort_order)) + 10;
+    await sourceService.create(orgId.value, { name, sort_order });
+    newName.value = "";
     refresh();
+    toast.success(t("settings.sources.added"));
+  } catch (e) {
+    notify(e);
   } finally {
-    busy.value = false;
+    adding.value = false;
   }
-};
-const toggle = async (s: any) => {
-  await apiUpdateSource(s.id, { active: !s.active });
-  refresh();
-};
-const remove = async (s: any) => {
-  await apiDeleteSource(s.id);
-  toast.success(s.leads ? t("settings.sourceDeactivated") : t("settings.sourceDeleted"));
-  refresh();
 };
 </script>
 
 <template>
   <div class="flex flex-col gap-4 max-w-3xl">
     <div>
-      <h2 class="text-base font-semibold">{{ t("settings.sources") }}</h2>
-      <p class="text-sm text-neural-300">{{ t("settings.sourcesHint") }}</p>
+      <h2 class="font-semibold text-heading">{{ t("settings.sources.title") }}</h2>
+      <p class="text-sm text-neural-400">{{ t("settings.sources.help") }}</p>
     </div>
-    <form v-if="can(P.settingsManage)" class="flex flex-wrap gap-2" @submit.prevent="add">
-      <input v-model="name" maxlength="40" required class="h-10 flex-1 min-w-[12rem] rounded border border-line bg-white px-3 text-sm text-black" :placeholder="t('settings.sourceName')" :aria-label="t('settings.sourceName')" />
-      <select v-model="type" class="h-10 rounded border border-line bg-white px-2 text-sm text-black" :aria-label="t('fields.type')">
-        <option v-for="x in SOURCE_TYPES" :key="x" :value="x">{{ t(`options.sourceType.${x}`) }}</option>
-      </select>
-      <MainButton type="submit" text="buttons.add" :loading="busy" :disabled="!name.trim()" />
+
+    <SkeletonRows v-if="sourcesQuery.isPending.value" :rows="6" />
+    <StateBlock v-else-if="sourcesQuery.isError.value" kind="error" :error="sourcesQuery.error.value" @retry="sourcesQuery.refetch()" />
+    <ConfigList v-else :items="sourcesQuery.all.value" :display-name="sourcesQuery.sourceName" :update="update" :editable="editable" @changed="refresh" />
+
+    <form v-if="editable" class="flex flex-wrap items-end gap-3 pt-2" @submit.prevent="add">
+      <div class="flex-1 min-w-48">
+        <label class="field-label" for="new-source">{{ t("settings.sources.newSource") }}</label>
+        <input id="new-source" v-model="newName" class="field-control" maxlength="80" />
+      </div>
+      <button type="submit" class="details-btn-light h-10" :disabled="adding || !newName.trim()">{{ t("buttons.add") }}</button>
     </form>
-    <ul class="border border-line rounded divide-y divide-line">
-      <li v-for="s in sources" :key="s.id" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-sm">
-        <span class="min-w-0">
-          <span class="font-medium text-heading">{{ s.name }}</span>
-          <span class="text-xs text-neural-300"> · {{ t(`options.sourceType.${s.type}`) }} · {{ t("settings.leadsCount", { count: s.leads }) }}</span>
-        </span>
-        <span class="flex items-center gap-3">
-          <StatusBadge :status="s.active ? 'active' : 'inactive'" />
-          <template v-if="can(P.settingsManage)">
-            <button type="button" class="text-xs text-primary-700" @click="toggle(s)">{{ s.active ? t("settings.deactivate") : t("settings.activate") }}</button>
-            <button type="button" class="text-xs text-errors-100" @click="remove(s)">{{ t("buttons.delete") }}</button>
-          </template>
-        </span>
-      </li>
-    </ul>
-    <p class="text-xs text-neural-300">{{ t("settings.sourcesRule") }}</p>
   </div>
 </template>

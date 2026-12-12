@@ -1,103 +1,90 @@
-<template>
-  <div class="flex overflow-auto">
-    <MainSidebar
-        class="transition-all duration-500 hidden md:block"
-        :class="sidebarClass"
-        :isExpanded
-        :isHovered
-        @on-hover="onHover"
-        @on-leave="onLeave"
-    />
-    <div
-        class="grow transition-all duration-500 overflow-hidden ps-0 md:ps-[5.5rem]"
-        :class="divClass"
-    >
-      <main-nav class="sticky top-0 z-10"  @collapse="collapseSidebar" />
-      <div v-if="auth.user && auth.user.emailVerified === false" class="bg-[#FFF9E9] text-[#8A6700] text-sm px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2" role="status">
-        <span>{{ $t("auth.verifyEmailBanner", { email: auth.user.email }) }}</span>
-        <button type="button" class="font-medium underline disabled:opacity-50" :disabled="resending" @click="resend">{{ $t("auth.resendVerification") }}</button>
-      </div>
-      <div data-scrollbar id="main-scrollbar" tabindex="-1">
-        <div class="bg-dashboardBg transition-all duration-500 min-h-[calc(100vh-3.75rem)]">
-          <suspense>
-            <template #default>
-              <router-view v-slot="{ Component, route }">
-                <transition name="fade" mode="out-in">
-                  <div :key="route.name!" class="p-4 sm:p-6">
-                    <component :is="Component"></component>
-                  </div>
-                </transition>
-              </router-view>
-            </template>
-          </suspense>
-        </div>
-      </div>
-    </div>
-  </div>
-</template>
-
 <script setup lang="ts">
-import { useThemeStore } from '@/store/theme.ts'
-import { storeToRefs } from 'pinia'
-import { computed, onMounted, ref } from 'vue'
-import MainNav from './components/navbar/Index.vue'
-import MainSidebar from './components/sidebar/Index.vue'
-import { toast } from 'vue3-toastify'
-import { useI18n } from 'vue-i18n'
-import { useAuthStore } from '@/store/auth.ts'
-import { apiResendVerification } from '@/modules/auth/api'
+import { computed } from "vue";
+import { useRoute } from "vue-router";
+import { Icon } from "@iconify/vue";
+import BrandLogo from "@/components/UI/BrandLogo.vue";
+import LanguageSwitcher from "@/components/layout/LanguageSwitcher.vue";
+import OrgSwitcher from "@/components/layout/OrgSwitcher.vue";
+import UserMenu from "@/components/layout/UserMenu.vue";
+import NotificationBell from "@/components/layout/NotificationBell.vue";
+import AppBanners from "@/components/layout/AppBanners.vue";
+import { useNavigation } from "@/composables/useNavigation";
 
-const auth = useAuthStore()
-const { t } = useI18n()
-const resending = ref(false)
-const resend = async () => {
-  resending.value = true
-  try {
-    await apiResendVerification()
-    toast.success(t('auth.verificationSent'))
-  } finally {
-    resending.value = false
-  }
-}
-const { setTheme } = useThemeStore()
-const { currentTheme } = storeToRefs(useThemeStore())
+const route = useRoute();
+const { items, mobileItems } = useNavigation();
 
-// the router guard has already loaded the session (/auth/me) before this layout renders
-onMounted(() => setTheme(currentTheme.value))
-
-const isExpanded = ref(true)
-const isHovered = ref(false)
-
-const onHover = () => {
-  isHovered.value = true
-}
-
-const onLeave = () => {
-  isHovered.value = false
-}
-
-const collapseSidebar = (value: boolean) => {
-  isExpanded.value = value
-}
-
-const divClass = computed(() => {
-  return isExpanded.value ? 'md:!ps-[18.875rem]' : ''
-})
-
-const sidebarClass = computed(() => {
-  return isExpanded.value ? '' : 'w-[5.5rem] hover:w-[18.875rem] hover:z-30 hover:transition-all hover:duration-500 z-20'
-})
+const isActive = (name: string) => route.matched.some((r) => r.name === name) || (name === "leads" && route.name === "leadDetails");
+const pageTitle = computed(() => (route.meta.titleKey as string | undefined) ?? "app.name");
 </script>
 
-<style scoped>
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-  transform: translateY(12px);
-}
+<template>
+  <div class="min-h-screen bg-dashboardBg">
+    <a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:start-2 focus:z-50 focus:bg-white focus:px-3 focus:py-2 focus:rounded-lg">
+      {{ $t("navbar.skipToContent") }}
+    </a>
 
-.fade-enter-active,
-.fade-leave-active {
-  transition: all 0.2s ease-out;
-}
-</style>
+    <!-- desktop sidebar -->
+    <aside class="hidden lg:flex fixed inset-y-0 start-0 w-64 flex-col bg-white border-e border-line z-20">
+      <div class="h-16 flex items-center px-5 border-b border-line">
+        <router-link :to="{ name: 'dashboard' }"><BrandLogo img-class="h-9" /></router-link>
+      </div>
+      <nav class="flex-1 overflow-y-auto p-3" :aria-label="$t('navbar.mainNavigation')">
+        <ul class="flex flex-col gap-1">
+          <li v-for="item in items" :key="item.key">
+            <router-link
+                :to="{ name: item.routeName }"
+                class="flex items-center gap-3 h-10 px-3 rounded-lg text-sm font-medium transition-colors"
+                :class="isActive(item.routeName) ? 'bg-primary-50 text-primary-700' : 'text-neural-400 hover:bg-gray-200 hover:text-heading'"
+                :aria-current="isActive(item.routeName) ? 'page' : undefined"
+            >
+              <Icon :icon="item.icon" class="w-5 h-5 shrink-0" aria-hidden="true" />
+              {{ $t(`nav.${item.key}`) }}
+            </router-link>
+          </li>
+        </ul>
+      </nav>
+    </aside>
+
+    <div class="lg:ps-64 flex flex-col min-h-screen">
+      <header class="sticky top-0 z-10 bg-white border-b border-line">
+        <div class="h-16 flex items-center justify-between gap-3 px-4 sm:px-6">
+          <div class="flex items-center gap-3 min-w-0">
+            <router-link :to="{ name: 'dashboard' }" class="lg:hidden"><BrandLogo variant="mark" img-class="h-8" /></router-link>
+            <h1 class="text-base sm:text-lg font-semibold text-heading truncate">{{ $t(pageTitle) }}</h1>
+          </div>
+          <div class="flex items-center gap-2">
+            <OrgSwitcher />
+            <NotificationBell />
+            <LanguageSwitcher class="hidden sm:inline-flex" />
+            <LanguageSwitcher compact class="sm:hidden" />
+            <UserMenu />
+          </div>
+        </div>
+        <AppBanners />
+      </header>
+
+      <main id="main" tabindex="-1" class="flex-1 p-4 sm:p-6 pb-24 lg:pb-6 focus:outline-none">
+        <router-view v-slot="{ Component, route: r }">
+          <component :is="Component" :key="r.name" />
+        </router-view>
+      </main>
+    </div>
+
+    <!-- mobile bottom navigation -->
+    <nav class="lg:hidden fixed bottom-0 inset-x-0 z-20 bg-white border-t border-line pb-[env(safe-area-inset-bottom)]" :aria-label="$t('navbar.mainNavigation')">
+      <ul class="grid" :style="{ gridTemplateColumns: `repeat(${mobileItems.length}, minmax(0, 1fr))` }">
+        <li v-for="item in mobileItems" :key="item.key">
+          <router-link
+              :to="{ name: item.routeName }"
+              class="flex flex-col items-center justify-center gap-1 h-16 text-[11px] font-medium"
+              :class="isActive(item.routeName) ? 'text-primary-700' : 'text-neural-300'"
+              :aria-current="isActive(item.routeName) ? 'page' : undefined"
+          >
+            <Icon :icon="item.icon" class="w-5 h-5" aria-hidden="true" />
+            {{ $t(`nav.${item.key}`) }}
+          </router-link>
+        </li>
+      </ul>
+    </nav>
+  </div>
+</template>

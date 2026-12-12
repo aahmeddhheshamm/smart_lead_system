@@ -1,6 +1,6 @@
 <template>
   <button
-    class="relative rounded border border-primary-700 flex items-center justify-center gap-1.5 h-10 main-button bg-primary-700 text-white font-medium text-sm leading-4 px-4 capitalize transition-all duration-300 text-nowrap hover:bg-primary-600 hover:border-primary-600 active:bg-primary-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-300 disabled:hover:bg-primary-700"
+    class="relative rounded border border-primary-700 flex items-center justify-center gap-1.5 h-10 main-button bg-primary-700 text-white font-medium text-sm leading-4 px-4 transition-all duration-300 text-nowrap hover:bg-primary-600 hover:border-primary-600 active:bg-primary-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-300 disabled:hover:bg-primary-700"
     :class="{ 'opacity-50 cursor-not-allowed': loading }"
     :type
     :disabled="loading"

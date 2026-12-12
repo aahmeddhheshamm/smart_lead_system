@@ -1,265 +1,267 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { Icon } from "@iconify/vue";
 import { toast } from "vue3-toastify";
-import { useQueryClient } from "@tanstack/vue-query";
-import Box from "@/components/UI/Box.vue";
-import MainTitle from "@/components/UI/MainTitle.vue";
-import StatusBadge from "@/components/UI/StatusBadge.vue";
-import UserAvatar from "@/components/UI/UserAvatar.vue";
-import SpinnerLoading from "@/components/UI/SpinnerLoading.vue";
-import MainModal from "@/components/UI/modals/MainModal.vue";
-import DeleteModal from "@/components/UI/modals/DeleteModal.vue";
 import MainButton from "@/components/buttons/MainButton.vue";
-import useFetch from "@/composables/useFetch";
-import { useLocaleSettings } from "@/composables/useLocaleSettings.ts";
-import { useAuthorization } from "@/composables/useAuthorization.ts";
-import { useActiveMembers, useCustomFields } from "@/composables/useLookups.ts";
-import { useAuthStore } from "@/store/auth.ts";
-import { changeDateFormat, formatMoney, fromNow, isOverdue } from "@/utils";
+import MainModal from "@/components/UI/modals/MainModal.vue";
+import ConfirmDialog from "@/components/UI/modals/ConfirmDialog.vue";
+import UserAvatar from "@/components/UI/UserAvatar.vue";
+import StatusBadge from "@/components/UI/StatusBadge.vue";
+import SkeletonRows from "@/components/feedback/SkeletonRows.vue";
+import StateBlock from "@/components/feedback/StateBlock.vue";
+import { useLocaleSettings } from "@/composables/useLocaleSettings";
+import { useAuthorization } from "@/composables/useAuthorization";
+import { useMembers, useSources, useStages } from "@/composables/useLookups";
 import { P } from "@/config/permissions";
-import type { Lead, Task } from "@/types/domain";
-import { apiDoNotContact, apiLead, apiLeadTasks, apiUpdateLead } from "@/modules/leads/api";
+import { leadService, taskService, type AppError } from "@/services/api";
+import type { Task, TaskType } from "@/types/domain";
+import { formatBudget, formatDate, formatDay, formatMoney, formatNumber, fromNow, isOverdue } from "@/utils";
+import { telUrl } from "@/utils/phone";
 import LeadForm from "@/modules/leads/components/LeadForm.vue";
-import MoveStageModal from "@/modules/leads/components/MoveStageModal.vue";
+import StageBadge from "@/modules/leads/components/StageBadge.vue";
+import QuickActions from "@/modules/leads/components/QuickActions.vue";
+import AssignDialog from "@/modules/leads/components/AssignDialog.vue";
+import MoveStageDialog from "@/modules/leads/components/MoveStageDialog.vue";
+import NotesPanel from "@/modules/leads/components/NotesPanel.vue";
 import ActivityTimeline from "@/modules/leads/components/ActivityTimeline.vue";
-import AiInsightsPanel from "@/modules/leads/components/AiInsightsPanel.vue";
-import LeadRunsPanel from "@/modules/leads/components/LeadRunsPanel.vue";
+import LeadInsightCard from "@/modules/leads/components/LeadInsightCard.vue";
 import TaskForm from "@/modules/tasks/components/TaskForm.vue";
-import TaskRow from "@/modules/tasks/components/TaskRow.vue";
-import CompleteTaskModal from "@/modules/tasks/components/CompleteTaskModal.vue";
+import TaskItem from "@/modules/tasks/components/TaskItem.vue";
 
 const { t } = useLocaleSettings();
-const { can } = useAuthorization();
-const auth = useAuthStore();
+const { can, canDo, canWrite } = useAuthorization();
 const route = useRoute();
 const router = useRouter();
 const queryClient = useQueryClient();
 const id = computed(() => String(route.params.id));
 
-const { data, isLoading, isError, error, refetch } = useFetch({
-  queryKey: computed(() => ["leads", id.value]),
-  queryFn: () => apiLead(id.value),
-});
-const lead = computed<Lead | null>(() => data.value?.data ?? null);
+const { byId: stagesById } = useStages();
+const { byId: sourcesById, sourceName } = useSources();
+const { memberName } = useMembers();
 
-const { data: tasksData } = useFetch({
-  queryKey: computed(() => ["leads", id.value, "tasks"]),
-  queryFn: () => apiLeadTasks(id.value),
+const { data: lead, isPending, isError, error, refetch } = useQuery({
+  queryKey: computed(() => ["leads", id.value, "detail"]),
+  queryFn: () => leadService.get(id.value),
+});
+const { data: tasksData, isPending: tasksPending } = useQuery({
+  queryKey: computed(() => ["tasks", "lead", id.value]),
+  queryFn: () => taskService.forLead(id.value),
   enabled: computed(() => !!lead.value),
 });
-const openTasks = computed<Task[]>(() => (tasksData.value?.data ?? []).filter((x) => x.status === "open"));
-const closedTasks = computed<Task[]>(() => (tasksData.value?.data ?? []).filter((x) => x.status !== "open").slice(0, 5));
+const openTasks = computed<Task[]>(() => (tasksData.value ?? []).filter((x) => x.status !== "completed"));
+const doneTasks = computed<Task[]>(() => (tasksData.value ?? []).filter((x) => x.status === "completed"));
 
-const { memberOptions } = useActiveMembers();
-const { fields: customFieldDefs } = useCustomFields();
-const fieldValue = (key: string) => {
-  const v = lead.value?.customFields?.[key];
-  if (v === null || v === undefined || v === "") return "—";
-  if (key === "budget") return formatMoney(v, currency.value);
-  return Array.isArray(v) ? v.join(", ") : String(v);
-};
-const currency = computed(() => auth.organization?.currency ?? "");
+const stage = computed(() => (lead.value ? stagesById.value.get(lead.value.stage_id) : undefined));
+const isClosed = computed(() => !!stage.value && (stage.value.is_won || stage.value.is_lost));
+const archived = computed(() => !!lead.value?.archived_at);
+const canEdit = computed(() => canDo(P.leadsUpdate));
 
-const canEdit = computed(() => can(P.leadsUpdate));
+const notFound = computed(() => (error.value as AppError | null)?.code === "NOT_FOUND");
+
+/* ---------- dialogs ---------- */
 const showEdit = ref(false);
 const showMove = ref(false);
-const showTaskForm = ref(false);
+const showAssign = ref(false);
+const showArchive = ref(false);
+const showTask = ref(false);
 const editingTask = ref<Task | null>(null);
-const completing = ref<Task | null>(null);
-const showComplete = ref(false);
-const showDelete = ref(false);
-const showDnc = ref(false);
-const changingOwner = ref(false);
+const newTaskType = ref<TaskType>("follow_up");
+const notesPanel = ref<InstanceType<typeof NotesPanel> | null>(null);
 
-const invalidate = () => ["leads", "pipeline", "dashboard", "tasks"].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
-
-const changeOwner = async (ownerId: string) => {
-  changingOwner.value = true;
-  try {
-    await apiUpdateLead(id.value, { ownerId: ownerId || null });
-    toast.success(t("leads.ownerChanged"));
-    invalidate();
-  } finally {
-    changingOwner.value = false;
-  }
-};
-
-const toggleDnc = async () => {
-  await apiDoNotContact(id.value, !lead.value!.doNotContact);
-  toast.success(lead.value!.doNotContact ? t("leads.optedIn") : t("leads.optedOut"));
-  showDnc.value = false;
-  invalidate();
-};
-
-const openTaskForm = (task: Task | null = null) => {
+const openTask = (task: Task | null = null, type: TaskType = "follow_up") => {
   editingTask.value = task;
-  showTaskForm.value = true;
+  newTaskType.value = type;
+  showTask.value = true;
 };
-const completeTask = (task: Task) => {
-  completing.value = task;
-  showComplete.value = true;
+const focusNote = async () => {
+  await nextTick();
+  notesPanel.value?.focus();
+  document.getElementById("notes")?.scrollIntoView({ behavior: "smooth", block: "start" });
 };
-const copy = async (text: string) => {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast.success(t("ai.copied"));
-  } catch {
-    /* clipboard blocked */
-  }
+
+const archiveAction = async () => {
+  if (archived.value) await leadService.restore(id.value);
+  else await leadService.archive(id.value);
+  toast.success(archived.value ? t("leads.restored") : t("leads.archived"));
+  ["leads", "pipeline", "dashboard", "activities"].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
 };
 </script>
 
 <template>
   <div class="flex flex-col gap-4">
-    <div v-if="isLoading" class="py-20"><SpinnerLoading /></div>
+    <SkeletonRows v-if="isPending" :rows="6" height="h-20" />
 
-    <Box v-else-if="isError || !lead" class="py-14 flex flex-col items-center gap-3 text-center">
-      <p class="text-sm text-neural-300">{{ (error as any)?.error?.message || t("messages.notFound") }}</p>
-      <div class="flex gap-3">
-        <button type="button" class="details-btn-outline" @click="refetch()">{{ t("buttons.retry") }}</button>
-        <button type="button" class="details-btn-light" @click="router.push({ name: 'leads' })">{{ t("buttons.back") }}</button>
-      </div>
-    </Box>
+    <div v-else-if="isError || !lead" class="card">
+      <StateBlock v-if="notFound" kind="empty" icon="lucide:search-x" :title="t('leads.notFoundTitle')" :message="t('leads.notFoundBody')">
+        <router-link :to="{ name: 'leads' }" class="details-btn-outline inline-flex items-center !h-9">{{ t("buttons.backToLeads") }}</router-link>
+      </StateBlock>
+      <StateBlock v-else kind="error" :error="error" @retry="refetch()" />
+    </div>
 
     <template v-else>
-      <!-- modals -->
-      <MainModal v-model:visible="showEdit" header-title="leads.editLead" position="right" width="min(44rem, 100vw)">
-        <LeadForm v-if="showEdit" :lead="lead" @saved="showEdit = false" @close="showEdit = false" />
+      <MainModal v-model:visible="showEdit" header-title="leads.editLead" position="right" width="min(46rem, 100vw)">
+        <LeadForm v-if="showEdit" :lead="lead" @saved="showEdit = false" @close="showEdit = false" @open="(lid) => { showEdit = false; router.push({ name: 'leadDetails', params: { id: lid } }) }" />
       </MainModal>
-      <MoveStageModal v-model:visible="showMove" :lead-id="lead.id" :current-stage-id="lead.stage?.id" />
-      <MainModal v-model:visible="showTaskForm" :header-title="editingTask ? 'tasks.editTask' : 'tasks.newTask'" width="36rem">
-        <TaskForm v-if="showTaskForm" :task="editingTask" :lead-id="lead.id" :default-assignee-id="lead.owner?.id" @saved="showTaskForm = false" @close="showTaskForm = false" />
-      </MainModal>
-      <CompleteTaskModal v-model:visible="showComplete" :task="completing" />
-      <DeleteModal v-model:visible="showDelete" header-title="leads.deleteLead" :delete-data="{ id: lead.id, key: 'leads', text: lead.name, url: 'leads' }" @deleted="router.push({ name: 'leads' })" />
-      <MainModal v-model:visible="showDnc" :header-title="lead.doNotContact ? 'leads.allowContact' : 'leads.doNotContact'" width="30rem">
-        <p class="text-sm text-neural-400">{{ lead.doNotContact ? t("leads.allowContactBody") : t("leads.dncBody") }}</p>
-        <div class="flex justify-end gap-3 pt-4">
-          <button type="button" class="details-btn-light" @click="showDnc = false">{{ t("buttons.cancel") }}</button>
-          <MainButton text="buttons.confirm" @action="toggleDnc" />
-        </div>
+      <MoveStageDialog v-model:visible="showMove" :lead="lead" />
+      <AssignDialog v-model:visible="showAssign" :lead="lead" />
+      <ConfirmDialog
+          v-model:visible="showArchive"
+          :title="archived ? t('leads.restoreTitle') : t('leads.archiveTitle')"
+          :message="archived ? t('leads.restoreBody', { name: lead.full_name }) : t('leads.archiveBody', { name: lead.full_name })"
+          :confirm-text="archived ? 'leads.restore' : 'leads.archive'"
+          :danger="!archived"
+          :action="archiveAction"
+      />
+      <MainModal v-model:visible="showTask" :header-title="editingTask ? 'tasks.editTask' : 'tasks.newTask'" width="36rem">
+        <TaskForm v-if="showTask" :task="editingTask" :lead-id="lead.id" :default-type="newTaskType" :default-assignee="lead.assigned_to" @saved="showTask = false" @close="showTask = false" />
       </MainModal>
 
-      <!-- header -->
-      <Box>
-        <MainTitle :breadcrumb-title="t('sidebar.leads')" route-name="leads" dynamic-title :title="lead.name" class="mb-4" />
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div class="flex items-center gap-4 min-w-0">
-            <UserAvatar :name="lead.name" size="lg" />
+      <nav :aria-label="t('navbar.breadcrumb')" class="text-sm text-neural-300">
+        <router-link :to="{ name: 'leads' }" class="hover:text-primary-700">{{ t("nav.leads") }}</router-link>
+        <span class="mx-1.5" aria-hidden="true">/</span>
+        <span class="text-heading" dir="auto" aria-current="page">{{ lead.full_name }}</span>
+      </nav>
+
+      <div v-if="archived" class="rounded-lg bg-gray-200 text-neural-400 text-sm px-4 py-2 flex items-center gap-2" role="status">
+        <Icon icon="lucide:archive" class="w-4 h-4" aria-hidden="true" />
+        {{ t("leads.archivedBanner", { when: formatDate(lead.archived_at) }) }}
+      </div>
+
+      <!-- contact summary -->
+      <section class="card p-4 sm:p-5">
+        <div class="flex flex-col xl:flex-row xl:items-start justify-between gap-4">
+          <div class="flex items-start gap-4 min-w-0">
+            <UserAvatar :name="lead.full_name" size="lg" />
             <div class="min-w-0">
-              <h1 class="text-xl font-bold flex flex-wrap items-center gap-2">
-                {{ lead.name }}
-                <span v-if="lead.doNotContact" class="text-xs font-medium px-2 py-0.5 rounded bg-errors-100/10 text-errors-100">{{ t("leads.doNotContact") }}</span>
-              </h1>
-              <div class="flex flex-wrap items-center gap-2 mt-1.5 text-sm">
-                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-line text-neural-400">
-                  <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: lead.stage?.color }" />{{ lead.stage?.name }}
-                </span>
-                <StatusBadge :status="lead.priority" />
-                <span v-for="tag in lead.tags" :key="tag" class="text-xs px-2 py-0.5 rounded bg-primary-50 text-primary-700">#{{ tag }}</span>
+              <h2 class="text-xl font-bold break-words" dir="auto">{{ lead.full_name }}</h2>
+              <p class="text-sm text-neural-400 mt-0.5 flex flex-wrap gap-x-3">
+                <a :href="telUrl(lead.phone_normalized || lead.phone) ?? undefined" class="hover:text-primary-700" dir="ltr">{{ lead.phone }}</a>
+                <a v-if="lead.email" :href="`mailto:${lead.email}`" class="hover:text-primary-700 break-all" dir="ltr">{{ lead.email }}</a>
+              </p>
+              <div class="flex flex-wrap items-center gap-2 mt-2">
+                <span class="inline-flex items-center px-2 py-1 rounded-md border border-line"><StageBadge :stage-id="lead.stage_id" /></span>
+                <StatusBadge v-if="stage?.is_won" value="won" :label="t('leads.wonOn', { date: formatDate(lead.closed_at, 'date') })" />
+                <StatusBadge v-if="stage?.is_lost" value="lost" :label="t('leads.lostOn', { date: formatDate(lead.closed_at, 'date') })" />
               </div>
-              <p v-if="lead.lostReason" class="text-xs text-errors-100 mt-1">{{ t("fields.lostReason") }}: {{ lead.lostReason }}</p>
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <label v-if="can(P.leadsAssign)" class="flex items-center gap-2 text-sm">
-              <span class="text-neural-300">{{ t("fields.owner") }}</span>
-              <select :value="lead.owner?.id ?? ''" :disabled="changingOwner" class="h-9 rounded border border-line bg-white px-2 text-sm text-black" @change="changeOwner(($event.target as HTMLSelectElement).value)">
-                <option value="">{{ t("leads.unassigned") }}</option>
-                <option v-for="m in memberOptions" :key="m.id" :value="m.id">{{ m.name }}</option>
-              </select>
-            </label>
-            <span v-else class="text-sm text-neural-400">{{ t("fields.owner") }}: {{ lead.owner?.name ?? t("leads.unassigned") }}</span>
-            <MainButton v-if="canEdit" text="leads.changeStage" @action="showMove = true" />
-            <button v-if="can(P.tasksManage)" type="button" class="details-btn-outline" @click="openTaskForm()">{{ t("tasks.newTask") }}</button>
-            <button v-if="canEdit" type="button" class="details-btn-light" @click="showEdit = true">{{ t("buttons.edit") }}</button>
+            <MainButton v-if="canEdit && !archived" text="leads.changeStage" @action="showMove = true" />
+            <button v-if="canEdit" type="button" class="details-btn-outline" @click="showEdit = true">{{ t("buttons.edit") }}</button>
+            <button v-if="canDo(P.leadsAssign) && !archived" type="button" class="details-btn-light" @click="showAssign = true">{{ t("leads.assign") }}</button>
+            <button v-if="canDo(P.leadsArchive)" type="button" :class="archived ? 'details-btn-light' : 'details-btn-danger'" @click="showArchive = true">
+              {{ archived ? t("leads.restore") : t("leads.archive") }}
+            </button>
           </div>
         </div>
-      </Box>
+        <QuickActions class="mt-4 pt-4 border-t border-line" :lead="lead" :can-edit="canWrite" @note="focusNote" @follow-up="openTask(null, 'follow_up')" />
+      </section>
 
       <div class="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_22rem] gap-4 items-start">
         <div class="flex flex-col gap-4 min-w-0">
           <!-- tasks -->
-          <Box>
-            <div class="flex items-center justify-between mb-2">
-              <h2 class="text-base font-semibold">{{ t("leads.tasksAndFollowUps") }}</h2>
-              <span v-if="lead.nextFollowUpAt" class="text-xs" :class="isOverdue(lead.nextFollowUpAt) ? 'text-errors-100 font-medium' : 'text-neural-300'">
-                {{ t("fields.nextFollowUp") }}: {{ fromNow(lead.nextFollowUpAt) }}
-              </span>
+          <section class="card p-4 sm:p-5" aria-labelledby="tasks-heading">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <h2 id="tasks-heading" class="text-base font-semibold">{{ t("leads.tasksAndFollowUps") }}</h2>
+              <button v-if="canWrite" type="button" class="text-sm font-medium text-primary-700 hover:underline" @click="openTask(null, 'call')">+ {{ t("tasks.newTask") }}</button>
             </div>
-            <div v-if="openTasks.length" class="divide-y divide-line">
-              <TaskRow v-for="task in openTasks" :key="task.id" :task="task" :show-lead="false" :can-manage="can(P.tasksManage)" @complete="completeTask" @edit="openTaskForm" />
-            </div>
-            <div v-else class="rounded bg-[#FFF9E9] text-[#8A6700] text-sm px-3 py-2 flex items-center justify-between gap-3">
-              {{ t("leads.noNextStep") }}
-              <button v-if="can(P.tasksManage) && lead.stage?.type === 'open'" type="button" class="text-sm font-medium text-primary-700 shrink-0" @click="openTaskForm()">{{ t("tasks.newTask") }}</button>
-            </div>
-            <details v-if="closedTasks.length" class="mt-3">
-              <summary class="text-xs text-neural-300 cursor-pointer">{{ t("leads.recentlyClosedTasks", { count: closedTasks.length }) }}</summary>
-              <div class="divide-y divide-line">
-                <TaskRow v-for="task in closedTasks" :key="task.id" :task="task" :show-lead="false" :can-manage="false" />
+            <SkeletonRows v-if="tasksPending" :rows="2" />
+            <template v-else>
+              <div v-if="openTasks.length" class="divide-y divide-line">
+                <TaskItem v-for="task in openTasks" :key="task.id" :task="task" :show-lead="false" :can-manage="canWrite" @edit="(x) => openTask(x)" />
               </div>
-            </details>
-          </Box>
+              <div v-else-if="!isClosed && !archived" class="rounded-lg bg-warning/15 text-[#92400E] text-sm px-3 py-2 flex flex-wrap items-center justify-between gap-2" role="status">
+                <span class="flex items-center gap-2"><Icon icon="lucide:triangle-alert" class="w-4 h-4" aria-hidden="true" />{{ t("leads.noNextStep") }}</span>
+                <button v-if="canWrite" type="button" class="font-medium underline" @click="openTask(null, 'follow_up')">{{ t("leads.scheduleFollowUp") }}</button>
+              </div>
+              <p v-else class="text-sm text-neural-300">{{ t("tasks.noOpenTasks") }}</p>
+              <details v-if="doneTasks.length" class="mt-3">
+                <summary class="text-xs text-neural-300 cursor-pointer">{{ t("tasks.completedCount", { count: doneTasks.length }) }}</summary>
+                <div class="divide-y divide-line">
+                  <TaskItem v-for="task in doneTasks" :key="task.id" :task="task" :show-lead="false" :can-manage="canWrite" @edit="(x) => openTask(x)" />
+                </div>
+              </details>
+            </template>
+          </section>
 
-          <!-- timeline -->
-          <Box>
-            <h2 class="text-base font-semibold mb-3">{{ t("leads.timeline") }}</h2>
-            <ActivityTimeline :lead="lead" :can-edit="canEdit" />
-          </Box>
+          <section id="notes" class="card p-4 sm:p-5" aria-labelledby="notes-heading">
+            <h2 id="notes-heading" class="text-base font-semibold mb-3">{{ t("notes.title") }}</h2>
+            <NotesPanel ref="notesPanel" :lead-id="lead.id" :can-add="canWrite" />
+          </section>
+
+          <section class="card p-4 sm:p-5" aria-labelledby="timeline-heading">
+            <h2 id="timeline-heading" class="text-base font-semibold mb-3">{{ t("timeline.title") }}</h2>
+            <ActivityTimeline :lead-id="lead.id" :can-log="canWrite" />
+          </section>
         </div>
 
         <aside class="flex flex-col gap-4 min-w-0">
-          <Box>
-            <h2 class="text-base font-semibold mb-3">{{ t("leads.contactDetails") }}</h2>
+          <section class="card p-4 sm:p-5" aria-labelledby="ownership-heading">
+            <h2 id="ownership-heading" class="text-base font-semibold mb-3">{{ t("leads.ownership") }}</h2>
             <dl class="flex flex-col gap-3 text-sm">
-              <div v-if="lead.phone" class="flex items-center justify-between gap-2">
-                <dt class="sr-only">{{ t("fields.phone") }}</dt>
-                <dd class="flex items-center gap-2 min-w-0"><Icon icon="lucide:phone" class="w-4 h-4 text-neural-300" /><a :href="`tel:${lead.phone}`" class="text-heading hover:text-primary-700 truncate" dir="ltr">{{ lead.phone }}</a></dd>
-                <button type="button" class="text-xs text-primary-700" @click="copy(lead.phone)">{{ t("buttons.copy") }}</button>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-neural-300">{{ t("fields.assignedAgent") }}</dt>
+                <dd class="text-heading flex items-center gap-2 min-w-0">
+                  <UserAvatar v-if="lead.assigned_to" :name="memberName(lead.assigned_to)" size="xs" />
+                  <span class="truncate" dir="auto">{{ memberName(lead.assigned_to) }}</span>
+                </dd>
               </div>
-              <div v-if="lead.email" class="flex items-center justify-between gap-2">
-                <dt class="sr-only">{{ t("fields.email") }}</dt>
-                <dd class="flex items-center gap-2 min-w-0"><Icon icon="lucide:mail" class="w-4 h-4 text-neural-300" /><a :href="`mailto:${lead.email}`" class="text-heading hover:text-primary-700 truncate">{{ lead.email }}</a></dd>
-                <button type="button" class="text-xs text-primary-700" @click="copy(lead.email)">{{ t("buttons.copy") }}</button>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-neural-300">{{ t("fields.nextFollowUp") }}</dt>
+                <dd :class="lead.next_follow_up_at && isOverdue(lead.next_follow_up_at) ? 'text-danger font-medium' : 'text-heading'" :title="formatDate(lead.next_follow_up_at)">
+                  {{ lead.next_follow_up_at ? fromNow(lead.next_follow_up_at) : "—" }}
+                </dd>
               </div>
-              <div class="grid grid-cols-2 gap-3 pt-3 border-t border-line">
-                <div><dt class="text-xs text-neural-300">{{ t("fields.source") }}</dt><dd class="text-heading">{{ lead.source?.name ?? "—" }}</dd></div>
-                <div><dt class="text-xs text-neural-300">{{ t("fields.campaign") }}</dt><dd class="text-heading">{{ lead.campaign ?? "—" }}</dd></div>
-                <div><dt class="text-xs text-neural-300">{{ t("fields.company") }}</dt><dd class="text-heading">{{ lead.company ?? "—" }}</dd></div>
-                <div><dt class="text-xs text-neural-300">{{ t("fields.lastContacted") }}</dt><dd class="text-heading">{{ lead.lastContactedAt ? fromNow(lead.lastContactedAt) : t("leads.neverContacted") }}</dd></div>
-                <div><dt class="text-xs text-neural-300">{{ t("fields.createdAt") }}</dt><dd class="text-heading">{{ changeDateFormat(lead.createdAt, "ll") }}</dd></div>
-                <div><dt class="text-xs text-neural-300">{{ t("fields.updatedAt") }}</dt><dd class="text-heading" v-tooltip="changeDateFormat(lead.updatedAt)">{{ fromNow(lead.updatedAt) }}</dd></div>
-                <div v-for="f in customFieldDefs" :key="f.key">
-                  <dt class="text-xs text-neural-300">{{ f.label || t(`customFields.${f.key}`) }}</dt>
-                  <dd class="text-heading">{{ fieldValue(f.key) }}</dd>
-                </div>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-neural-300">{{ t("fields.source") }}</dt>
+                <dd class="text-heading">{{ lead.source_id ? sourceName(sourcesById.get(lead.source_id)) : "—" }}</dd>
               </div>
-              <div v-if="lead.message" class="pt-3 border-t border-line">
-                <dt class="text-xs text-neural-300 mb-1">{{ t("fields.originalMessage") }}</dt>
-                <dd class="text-heading whitespace-pre-line" dir="auto">{{ lead.message }}</dd>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-neural-300">{{ t("fields.createdAt") }}</dt>
+                <dd class="text-heading">{{ formatDate(lead.created_at, "date") }}</dd>
+              </div>
+              <div class="flex items-center justify-between gap-3">
+                <dt class="text-neural-300">{{ t("fields.updatedAt") }}</dt>
+                <dd class="text-heading" :title="formatDate(lead.updated_at)">{{ fromNow(lead.updated_at) }}</dd>
+              </div>
+              <div v-if="lead.deal_value != null" class="flex items-center justify-between gap-3">
+                <dt class="text-neural-300">{{ t("fields.dealValue") }}</dt>
+                <dd class="text-heading" dir="ltr">{{ formatMoney(lead.deal_value) }}</dd>
+              </div>
+              <div v-if="lead.lost_reason" class="pt-3 border-t border-line">
+                <dt class="text-neural-300">{{ t("fields.lostReason") }}</dt>
+                <dd class="text-heading mt-0.5">{{ t(`lostReasons.${lead.lost_reason}`) }}</dd>
+                <dd v-if="lead.lost_note" class="text-neural-400 mt-1 whitespace-pre-line" dir="auto">{{ lead.lost_note }}</dd>
               </div>
             </dl>
-          </Box>
+          </section>
 
-          <AiInsightsPanel :lead="lead" :can-edit="canEdit" />
+          <LeadInsightCard :lead-id="lead.id" :can-request="canWrite && !archived" />
 
-          <Box v-if="can(P.automationsView)">
-            <h2 class="text-base font-semibold mb-2">{{ t("leads.automationHistory") }}</h2>
-            <LeadRunsPanel :lead-id="lead.id" />
-          </Box>
-
-          <Box v-if="canEdit || can(P.leadsDelete)">
-            <h2 class="text-base font-semibold mb-3">{{ t("leads.privacyAndDanger") }}</h2>
-            <div class="flex flex-col gap-2">
-              <button v-if="canEdit" type="button" class="details-btn-outline text-start" @click="showDnc = true">
-                {{ lead.doNotContact ? t("leads.allowContact") : t("leads.doNotContact") }}
-              </button>
-              <button v-if="can(P.leadsDelete)" type="button" class="details-btn-danger" @click="showDelete = true">{{ t("leads.deleteLead") }}</button>
-            </div>
-          </Box>
+          <section class="card p-4 sm:p-5" aria-labelledby="requirements-heading">
+            <h2 id="requirements-heading" class="text-base font-semibold mb-3">{{ t("leads.sections.requirements") }}</h2>
+            <dl class="grid grid-cols-2 gap-3 text-sm">
+              <div><dt class="text-xs text-neural-300">{{ t("fields.purpose") }}</dt><dd class="text-heading">{{ lead.purpose ? t(`purposes.${lead.purpose}`) : "—" }}</dd></div>
+              <div><dt class="text-xs text-neural-300">{{ t("fields.propertyType") }}</dt><dd class="text-heading">{{ lead.property_type ? t(`propertyTypes.${lead.property_type}`) : "—" }}</dd></div>
+              <div class="col-span-2"><dt class="text-xs text-neural-300">{{ t("fields.budget") }}</dt><dd class="text-heading" dir="ltr">{{ formatBudget(lead.budget_min, lead.budget_max) }}</dd></div>
+              <div><dt class="text-xs text-neural-300">{{ t("fields.bedrooms") }}</dt><dd class="text-heading">{{ lead.bedrooms != null ? formatNumber(lead.bedrooms) : "—" }}</dd></div>
+              <div><dt class="text-xs text-neural-300">{{ t("fields.expectedDelivery") }}</dt><dd class="text-heading">{{ formatDay(lead.expected_delivery_date) }}</dd></div>
+              <div class="col-span-2">
+                <dt class="text-xs text-neural-300">{{ t("fields.preferredAreas") }}</dt>
+                <dd class="flex flex-wrap gap-1.5 mt-1">
+                  <span v-for="area in lead.preferred_locations" :key="area" class="text-xs px-2 py-1 rounded-md bg-primary-50 text-primary-700" dir="auto">{{ area }}</span>
+                  <span v-if="!lead.preferred_locations.length" class="text-heading">—</span>
+                </dd>
+              </div>
+              <div v-if="lead.description" class="col-span-2 pt-3 border-t border-line">
+                <dt class="text-xs text-neural-300">{{ t("fields.requirements") }}</dt>
+                <dd class="text-heading whitespace-pre-line break-words mt-1" dir="auto">{{ lead.description }}</dd>
+              </div>
+            </dl>
+          </section>
+          <p v-if="!can(P.leadsUpdate)" class="text-xs text-neural-300">{{ t("leads.readOnlyHint") }}</p>
         </aside>
       </div>
     </template>

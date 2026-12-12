@@ -1,140 +1,225 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { Icon } from "@iconify/vue";
-import StatCard from "@/components/UI/StatCard.vue";
-import WidgetCard from "@/components/UI/WidgetCard.vue";
-import PeriodFilter from "@/components/UI/PeriodFilter.vue";
-import UserAvatar from "@/components/UI/UserAvatar.vue";
-import BarList from "@/components/charts/BarList.vue";
-import useFetch from "@/composables/useFetch";
-import { useLocaleSettings } from "@/composables/useLocaleSettings.ts";
-import { useAuthorization } from "@/composables/useAuthorization.ts";
-import { useActiveMembers } from "@/composables/useLookups.ts";
-import { useAuthStore } from "@/store/auth.ts";
-import { formatMinutes, fromNow, toIsoDate } from "@/utils";
+import { useQuery, useQueryClient } from "@tanstack/vue-query";
+import MainButton from "@/components/buttons/MainButton.vue";
+import StateBlock from "@/components/feedback/StateBlock.vue";
+import SkeletonRows from "@/components/feedback/SkeletonRows.vue";
+import StageBadge from "@/modules/leads/components/StageBadge.vue";
+import TaskItem from "@/modules/tasks/components/TaskItem.vue";
+import { useLocaleSettings } from "@/composables/useLocaleSettings";
+import { useAuthorization } from "@/composables/useAuthorization";
+import { useMembers, useOrgId, useSources } from "@/composables/useLookups";
 import { P } from "@/config/permissions";
-import { apiDashboardSummary } from "@/modules/dashboard/api";
+import { dashboardService } from "@/services/api";
+import { stageColor } from "@/constants/options";
+import { formatDate, formatNumber, fromNow } from "@/utils";
 
-const { t } = useLocaleSettings();
-const { can } = useAuthorization();
-const auth = useAuthStore();
-const { memberOptions } = useActiveMembers();
+const { t, seededLabel } = useLocaleSettings();
+const { can, canWrite } = useAuthorization();
+const orgId = useOrgId();
+const queryClient = useQueryClient();
+const { sourceName, byId: sourceById } = useSources();
+const { memberName } = useMembers();
 
-const period = ref({ preset: "30d", from: toIsoDate(new Date(Date.now() - 29 * 864e5)), to: toIsoDate(new Date()) });
-const ownerId = ref("");
+const PERIODS = [7, 30, 90] as const;
+const days = ref<(typeof PERIODS)[number]>(30);
+// Recomputed on each refresh so "now" moves forward
+const anchor = ref(Date.now());
+const range = computed(() => ({ from: new Date(anchor.value - days.value * 86_400_000), to: new Date(anchor.value) }));
 
-const { data, isLoading, isError, refetch } = useFetch({
-  queryKey: computed(() => ["dashboard", period.value.from, period.value.to, ownerId.value]),
-  queryFn: () => apiDashboardSummary({ from: period.value.from, to: period.value.to, ownerId: ownerId.value }),
-  options: { refetchInterval: 60_000 },
+const summary = useQuery({
+  queryKey: computed(() => ["dashboard", orgId.value, "summary", days.value, anchor.value]),
+  queryFn: () => dashboardService.summary(orgId.value, range.value.from, range.value.to),
+  enabled: computed(() => !!orgId.value),
 });
-const s = computed(() => data.value?.data);
-const k = computed(() => s.value?.kpis);
-
-const greeting = computed(() => {
-  const h = new Date().getHours();
-  return t(h < 12 ? "dashboard.goodMorning" : h < 18 ? "dashboard.goodAfternoon" : "dashboard.goodEvening", { name: auth.username.split(" ")[0] });
+const recent = useQuery({
+  queryKey: computed(() => ["dashboard", orgId.value, "recent"]),
+  queryFn: () => dashboardService.recentLeads(orgId.value),
+  enabled: computed(() => !!orgId.value),
+});
+const followUps = useQuery({
+  queryKey: computed(() => ["dashboard", orgId.value, "follow-ups"]),
+  queryFn: () => dashboardService.upcomingFollowUps(orgId.value),
+  enabled: computed(() => !!orgId.value),
 });
 
-const sourceRows = computed(() => (s.value?.bySource ?? []).map((r) => ({ label: r.source, value: r.leads, hint: t("dashboard.wonCount", { count: r.won }) })));
+const refresh = () => {
+  anchor.value = Date.now();
+  queryClient.invalidateQueries({ queryKey: ["dashboard", orgId.value] });
+};
 
-const ATTENTION_ICONS: Record<string, string> = { uncontacted: "lucide:phone-missed", overdue_task: "lucide:alarm-clock-off", needs_review: "lucide:circle-alert" };
-const ACTIVITY_ICONS: Record<string, string> = { call: "lucide:phone", email: "lucide:mail", meeting: "lucide:calendar-days", note: "lucide:sticky-note", stage_changed: "lucide:git-commit-horizontal", created: "lucide:sparkle", owner_changed: "lucide:user-round-cog", task_completed: "lucide:check-circle-2", ai_classified: "lucide:sparkles" };
+const s = computed(() => summary.data.value);
+const kpis = computed(() => {
+  if (!s.value) return [];
+  return [
+    { key: "activeLeads", value: formatNumber(s.value.total_active_leads), icon: "lucide:users" },
+    { key: "newLeads", value: formatNumber(s.value.new_leads), icon: "lucide:user-plus" },
+    { key: "wonLeads", value: formatNumber(s.value.won_leads), icon: "lucide:trophy" },
+    { key: "lostLeads", value: formatNumber(s.value.lost_leads), icon: "lucide:circle-x" },
+    { key: "overdue", value: formatNumber(s.value.overdue_follow_ups), icon: "lucide:alarm-clock", danger: s.value.overdue_follow_ups > 0, to: { name: "tasks" } },
+    {
+      key: "conversion",
+      value: s.value.conversion_rate == null ? "—" : `${formatNumber(Math.round(s.value.conversion_rate * 1000) / 10)}%`,
+      icon: "lucide:percent",
+    },
+  ];
+});
+
+const byStage = computed(() => [...(s.value?.leads_by_stage ?? [])].sort((a, b) => a.sort_order - b.sort_order));
+const byStageMax = computed(() => Math.max(1, ...byStage.value.map((x) => x.count)));
+const bySource = computed(() => [...(s.value?.leads_by_source ?? [])].sort((a, b) => b.count - a.count));
+const bySourceMax = computed(() => Math.max(1, ...bySource.value.map((x) => x.count)));
+const byAgent = computed(() => [...(s.value?.leads_by_agent ?? [])].sort((a, b) => b.active_leads - a.active_leads));
+
+const isEmptyWorkspace = computed(() => s.value && s.value.total_active_leads === 0 && s.value.new_leads === 0 && !recent.data.value?.length);
 </script>
 
 <template>
   <div class="flex flex-col gap-4">
-    <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
-      <div>
-        <h1 class="text-xl">{{ greeting }}</h1>
-        <p class="text-sm text-neural-300">{{ t("dashboard.subtitle") }}</p>
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="inline-flex rounded-lg border border-line overflow-hidden bg-white" role="group" :aria-label="t('dashboard.period')">
+        <button
+            v-for="d in PERIODS"
+            :key="d"
+            type="button"
+            class="h-9 px-3 text-sm font-medium"
+            :class="days === d ? 'bg-primary-700 text-[#fff]' : 'text-neural-400 hover:bg-gray-200'"
+            :aria-pressed="days === d"
+            @click="days = d"
+        >
+          {{ t("dashboard.lastDays", { n: d }) }}
+        </button>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <select v-if="can(P.leadsViewAll)" v-model="ownerId" class="h-9 rounded border border-line bg-white px-2 text-sm text-black" :aria-label="t('fields.owner')">
-          <option value="">{{ t("dashboard.wholeTeam") }}</option>
-          <option v-for="m in memberOptions" :key="m.id" :value="m.id">{{ m.name }}</option>
-        </select>
-        <PeriodFilter v-model="period" />
+      <div class="flex items-center gap-3">
+        <span v-if="s" class="text-xs text-neural-400">{{ formatDate(s.period.from, "date") }} – {{ formatDate(s.period.to, "date") }}</span>
+        <button type="button" class="h-9 px-3 rounded-lg border border-line bg-white text-sm flex items-center gap-2 hover:bg-gray-200" @click="refresh">
+          <Icon class="w-4 h-4 shrink-0" icon="lucide:refresh-cw" aria-hidden="true" :class="{ 'animate-spin': summary.isFetching.value }" />
+          {{ t("buttons.refresh") }}
+        </button>
       </div>
     </div>
 
-    <div v-if="isError" class="rounded border border-errors-100/30 bg-errors-100/10 px-4 py-3 text-sm text-errors-100 flex items-center justify-between" role="alert">
-      {{ t("messages.loadFailed") }}
-      <button type="button" class="font-medium" @click="refetch()">{{ t("buttons.retry") }}</button>
-    </div>
+    <SkeletonRows v-if="summary.isPending.value" :rows="4" class="card p-5" />
+    <StateBlock v-else-if="summary.isError.value" kind="error" class="card" :error="summary.error.value" @retry="summary.refetch()" />
+    <template v-else-if="s">
+      <section v-if="isEmptyWorkspace" class="card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 class="text-lg font-semibold text-heading">{{ t("dashboard.welcome.title") }}</h2>
+          <p class="text-sm text-neural-400 mt-1">{{ t("dashboard.welcome.body") }}</p>
+        </div>
+        <div class="flex gap-2">
+          <router-link v-if="canWrite" :to="{ name: 'leads', query: { new: '1' } }"><MainButton text="leads.newLead" is-add-btn /></router-link>
+          <router-link v-if="can(P.inviteAgent)" :to="{ name: 'team' }" class="h-10 px-4 rounded border border-line bg-white text-sm font-medium flex items-center">{{ t("team.invite") }}</router-link>
+        </div>
+      </section>
 
-    <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-      <StatCard :label="t('dashboard.newLeads')" :value="isLoading ? '…' : k?.newLeads ?? 0" icon="lucide:user-plus" :definition="t('definitions.newLeads')" :to="{ name: 'leads' }" />
-      <StatCard :label="t('dashboard.notFollowedUp')" :value="isLoading ? '…' : k?.notFollowedUp ?? 0" icon="lucide:phone-missed" :tone="k?.notFollowedUp ? 'warn' : 'default'" :definition="t('definitions.notFollowedUp')" :to="{ name: 'leads', query: { uncontacted: '1' } }" />
-      <StatCard :label="t('dashboard.tasksDueToday')" :value="isLoading ? '…' : k?.tasksDue ?? 0" icon="lucide:calendar-check" :to="{ name: 'tasks' }" />
-      <StatCard :label="t('dashboard.overdueTasks')" :value="isLoading ? '…' : k?.tasksOverdue ?? 0" icon="lucide:alarm-clock-off" :tone="k?.tasksOverdue ? 'danger' : 'default'" :to="{ name: 'tasks' }" />
-      <StatCard :label="t('dashboard.qualified')" :value="isLoading ? '…' : k?.qualified ?? 0" icon="lucide:badge-check" :definition="t('definitions.qualified')" />
-      <StatCard :label="t('dashboard.wonLost')" :value="isLoading ? '…' : `${k?.won ?? 0} / ${k?.lost ?? 0}`" icon="lucide:trophy" tone="success" :definition="t('definitions.wonLost')" />
-      <StatCard :label="t('dashboard.conversionRate')" :value="isLoading ? '…' : `${k?.conversionRate ?? 0}%`" icon="lucide:percent" :definition="t('definitions.conversionRate')" />
-      <StatCard :label="t('dashboard.avgFirstResponse')" :value="isLoading ? '…' : formatMinutes(k?.avgFirstResponseMinutes)" icon="lucide:timer" :definition="t('definitions.firstResponse')" />
-    </div>
+      <p v-if="s.scope === 'own'" class="text-xs text-neural-400">{{ t("dashboard.ownScope") }}</p>
 
-    <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
-      <WidgetCard :title="t('dashboard.needsAttention')" :subtitle="t('dashboard.needsAttentionHint')" :loading="isLoading" :error="isError" :empty="!s?.needsAttention.length" :empty-text="t('dashboard.allClear')" class="xl:col-span-2" @retry="refetch()">
-        <ul class="divide-y divide-line">
-          <li v-for="(item, i) in s?.needsAttention" :key="i">
-            <router-link :to="{ name: 'leadDetails', params: { id: item.lead.id } }" class="flex items-center gap-3 py-2.5 hover:bg-gray-300 -mx-2 px-2 rounded">
-              <span class="w-8 h-8 rounded flex items-center justify-center shrink-0" :class="item.kind === 'overdue_task' ? 'bg-errors-100/10 text-errors-100' : 'bg-[#FFF9E9] text-[#B58500]'">
-                <Icon :icon="ATTENTION_ICONS[item.kind]" class="w-4 h-4" />
+      <section class="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3" :aria-label="t('dashboard.kpis')">
+        <component
+            :is="k.to ? 'router-link' : 'div'"
+            v-for="k in kpis"
+            :key="k.key"
+            :to="k.to"
+            class="card p-4 flex flex-col gap-2"
+            :class="{ 'hover:border-primary-300': k.to }"
+        >
+          <span class="flex items-center gap-2 text-xs text-neural-400">
+            <Icon :icon="k.icon" class="w-4 h-4 shrink-0" aria-hidden="true" />{{ t(`dashboard.kpi.${k.key}`) }}
+          </span>
+          <span class="text-2xl font-semibold tabular-nums" :class="k.danger ? 'text-danger' : 'text-heading'">{{ k.value }}</span>
+        </component>
+      </section>
+
+      <div class="grid lg:grid-cols-2 gap-4">
+        <section class="card p-5">
+          <h2 class="font-semibold text-heading mb-4">{{ t("dashboard.byStage") }}</h2>
+          <ul class="flex flex-col gap-3">
+            <li v-for="row in byStage" :key="row.stage_id" class="grid grid-cols-[8rem_1fr_3rem] items-center gap-3 text-sm">
+              <span class="truncate">{{ seededLabel("stages", row.key, row.name) }}</span>
+              <span class="h-2 rounded-full bg-gray-200 overflow-hidden" aria-hidden="true">
+                <span class="block h-full rounded-full" :style="{ width: `${(row.count / byStageMax) * 100}%`, background: stageColor(row) }" />
               </span>
-              <span class="flex-1 min-w-0">
-                <span class="block text-sm font-medium text-heading truncate">{{ item.lead.name }}</span>
-                <span class="block text-xs text-neural-300 truncate">{{ t(`dashboard.attention.${item.kind}`) }} · {{ item.detail }}</span>
+              <span class="text-end tabular-nums">{{ formatNumber(row.count) }}</span>
+            </li>
+          </ul>
+        </section>
+
+        <section class="card p-5">
+          <h2 class="font-semibold text-heading mb-4">{{ t("dashboard.bySource") }}</h2>
+          <p v-if="!bySource.length" class="text-sm text-neural-400">{{ t("dashboard.noData") }}</p>
+          <ul v-else class="flex flex-col gap-3">
+            <li v-for="row in bySource" :key="row.source_id ?? 'none'" class="grid grid-cols-[8rem_1fr_3rem] items-center gap-3 text-sm">
+              <span class="truncate">{{ row.source_id ? (sourceById.get(row.source_id) ? sourceName(sourceById.get(row.source_id)) : row.name) : t("dashboard.noSource") }}</span>
+              <span class="h-2 rounded-full bg-gray-200 overflow-hidden" aria-hidden="true">
+                <span class="block h-full rounded-full bg-primary-700" :style="{ width: `${(row.count / bySourceMax) * 100}%` }" />
               </span>
-              <span class="text-xs text-neural-300 shrink-0">{{ fromNow(item.at) }}</span>
+              <span class="text-end tabular-nums">{{ formatNumber(row.count) }}</span>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <section v-if="can(P.dashboardByAgent) && byAgent.length" class="card p-5 overflow-x-auto">
+        <h2 class="font-semibold text-heading mb-4">{{ t("dashboard.byAgent") }}</h2>
+        <table class="w-full text-sm">
+          <thead class="text-neural-400 text-xs">
+            <tr>
+              <th scope="col" class="text-start font-medium pb-2">{{ t("fields.name") }}</th>
+              <th scope="col" class="text-start font-medium pb-2">{{ t("fields.role") }}</th>
+              <th scope="col" class="text-end font-medium pb-2">{{ t("dashboard.kpi.activeLeads") }}</th>
+              <th scope="col" class="text-end font-medium pb-2">{{ t("dashboard.kpi.newLeads") }}</th>
+              <th scope="col" class="text-end font-medium pb-2">{{ t("dashboard.kpi.wonLeads") }}</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-line">
+            <tr v-for="a in byAgent" :key="a.user_id">
+              <td class="py-2">{{ a.full_name || memberName(a.user_id) }}</td>
+              <td class="py-2 text-neural-400">{{ t(`roles.${a.role}`) }}</td>
+              <td class="py-2 text-end tabular-nums">{{ formatNumber(a.active_leads) }}</td>
+              <td class="py-2 text-end tabular-nums">{{ formatNumber(a.new_leads) }}</td>
+              <td class="py-2 text-end tabular-nums">{{ formatNumber(a.won_leads) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+    </template>
+
+    <div class="grid lg:grid-cols-2 gap-4">
+      <section class="card p-5">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-semibold text-heading">{{ t("dashboard.recentLeads") }}</h2>
+          <router-link :to="{ name: 'leads' }" class="text-sm text-primary-700 hover:underline">{{ t("buttons.viewAll") }}</router-link>
+        </div>
+        <SkeletonRows v-if="recent.isPending.value" :rows="4" />
+        <StateBlock v-else-if="recent.isError.value" kind="error" compact :error="recent.error.value" @retry="recent.refetch()" />
+        <p v-else-if="!recent.data.value?.length" class="text-sm text-neural-400 py-4">{{ t("dashboard.noLeads") }}</p>
+        <ul v-else class="divide-y divide-line">
+          <li v-for="lead in recent.data.value" :key="lead.id">
+            <router-link :to="{ name: 'leadDetails', params: { id: lead.id } }" class="flex items-center justify-between gap-3 py-2.5 hover:bg-gray-200/40 rounded px-1">
+              <span class="min-w-0">
+                <span class="block font-medium truncate">{{ lead.full_name }}</span>
+                <span class="block text-xs text-neural-400">{{ memberName(lead.assigned_to) }} · {{ fromNow(lead.created_at) }}</span>
+              </span>
+              <StageBadge :stage-id="lead.stage_id" />
             </router-link>
           </li>
         </ul>
-      </WidgetCard>
+      </section>
 
-      <WidgetCard :title="t('dashboard.leadsBySource')" :subtitle="t('dashboard.inPeriod')" :loading="isLoading" :error="isError" :empty="!sourceRows.length" @retry="refetch()">
-        <BarList :rows="sourceRows" :aria-label="t('dashboard.leadsBySource')" />
-      </WidgetCard>
-    </div>
-
-    <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
-      <WidgetCard v-if="can(P.leadsViewAll)" :title="t('dashboard.teamPerformance')" :subtitle="t('dashboard.inPeriod')" :loading="isLoading" :error="isError" :empty="!s?.team.length" class="xl:col-span-2" @retry="refetch()">
-        <div class="overflow-x-auto -mx-5">
-          <table class="w-full text-sm">
-            <thead class="bg-tableHeader">
-              <tr>
-                <th class="text-start">{{ t("fields.member") }}</th>
-                <th class="text-end">{{ t("dashboard.assigned") }}</th>
-                <th class="text-end">{{ t("dashboard.contacted") }}</th>
-                <th class="text-end">{{ t("dashboard.won") }}</th>
-                <th class="text-end">{{ t("dashboard.overdueTasks") }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in s?.team" :key="row.user.id" class="border-t border-line">
-                <td><span class="flex items-center gap-2"><UserAvatar :name="row.user.name" size="xs" />{{ row.user.name }}</span></td>
-                <td class="text-end tabular-nums">{{ row.assigned }}</td>
-                <td class="text-end tabular-nums">{{ row.contacted }} <span class="text-xs text-neural-300">({{ row.assigned ? Math.round((row.contacted / row.assigned) * 100) : 0 }}%)</span></td>
-                <td class="text-end tabular-nums">{{ row.won }}</td>
-                <td class="text-end tabular-nums" :class="{ 'text-errors-100 font-semibold': row.overdueTasks }">{{ row.overdueTasks }}</td>
-              </tr>
-            </tbody>
-          </table>
+      <section class="card p-5">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-semibold text-heading">{{ t("dashboard.upcomingFollowUps") }}</h2>
+          <router-link :to="{ name: 'tasks' }" class="text-sm text-primary-700 hover:underline">{{ t("buttons.viewAll") }}</router-link>
         </div>
-      </WidgetCard>
-
-      <WidgetCard :title="t('dashboard.recentActivity')" :loading="isLoading" :error="isError" :empty="!s?.recentActivity.length" :class="{ 'xl:col-span-3': !can(P.leadsViewAll) }" @retry="refetch()">
-        <ul class="flex flex-col gap-3">
-          <li v-for="a in s?.recentActivity" :key="a.id" class="flex items-start gap-2.5">
-            <Icon :icon="ACTIVITY_ICONS[a.type] ?? 'lucide:dot'" class="w-4 h-4 mt-0.5 text-primary-700 shrink-0" />
-            <span class="text-sm min-w-0">
-              <router-link :to="{ name: 'leadDetails', params: { id: a.lead.id } }" class="font-medium text-heading hover:text-primary-700">{{ a.lead.name }}</router-link>
-              <span class="text-neural-400"> · {{ t(`options.activity.${a.type}`) }}</span>
-              <span class="block text-xs text-neural-300">{{ a.actor?.name ?? t("timeline.system") }} · {{ fromNow(a.createdAt) }}</span>
-            </span>
-          </li>
-        </ul>
-      </WidgetCard>
+        <SkeletonRows v-if="followUps.isPending.value" :rows="4" />
+        <StateBlock v-else-if="followUps.isError.value" kind="error" compact :error="followUps.error.value" @retry="followUps.refetch()" />
+        <p v-else-if="!followUps.data.value?.length" class="text-sm text-neural-400 py-4">{{ t("dashboard.noFollowUps") }}</p>
+        <div v-else class="divide-y divide-line">
+          <TaskItem v-for="task in followUps.data.value" :key="task.id" :task="task" :show-assignee="can(P.tasksViewAll)" :can-manage="false" />
+        </div>
+      </section>
     </div>
   </div>
 </template>

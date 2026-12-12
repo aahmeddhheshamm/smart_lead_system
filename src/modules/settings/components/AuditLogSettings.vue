@@ -1,55 +1,63 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import SpinnerLoading from "@/components/UI/SpinnerLoading.vue";
-import TablePagination from "@/components/table/TablePagination.vue";
-import useFetch from "@/composables/useFetch";
-import { useLocaleSettings } from "@/composables/useLocaleSettings.ts";
-import { changeDateFormat } from "@/utils";
-import { apiAuditLogs } from "@/modules/settings/api";
+import { keepPreviousData, useQuery } from "@tanstack/vue-query";
+import Pagination from "@/components/data/Pagination.vue";
+import StateBlock from "@/components/feedback/StateBlock.vue";
+import SkeletonRows from "@/components/feedback/SkeletonRows.vue";
+import { useLocaleSettings } from "@/composables/useLocaleSettings";
+import { useMembers, useOrgId } from "@/composables/useLookups";
+import { auditService } from "@/services/api";
+import { formatDate } from "@/utils";
 
-const { t } = useLocaleSettings();
-const action = ref("");
+// Owner only (RLS). Metadata is not shown: it can hold personal data and the action + entity are enough here.
+const { t, label } = useLocaleSettings();
+const orgId = useOrgId();
+const { memberName } = useMembers();
+
 const page = ref(1);
-const perPage = ref(20);
-watch([action, perPage], () => (page.value = 1));
-const { data, isLoading } = useFetch({
-  queryKey: computed(() => ["audit-logs", action.value, page.value, perPage.value]),
-  queryFn: () => apiAuditLogs({ action: action.value, page: page.value, pageSize: perPage.value }),
+const pageSize = ref(20);
+watch(pageSize, () => (page.value = 1));
+
+const { data, isPending, isError, error, refetch } = useQuery({
+  queryKey: computed(() => ["audit-logs", orgId.value, page.value, pageSize.value]),
+  queryFn: () => auditService.list(orgId.value, page.value, pageSize.value),
+  enabled: computed(() => !!orgId.value),
+  placeholderData: keepPreviousData,
 });
-const rows = computed(() => data.value?.data ?? []);
-const pagination = computed(() => ({ total: data.value?.pagination?.total ?? 0, lastPage: data.value?.pagination?.totalPages ?? 1 }));
-const ACTIONS = ["member", "invitation", "leads", "lead", "automation", "integration", "organization", "pipeline", "user"];
 </script>
 
 <template>
   <div class="flex flex-col gap-4">
-    <div class="flex flex-wrap items-end justify-between gap-3">
-      <div>
-        <h2 class="text-base font-semibold">{{ t("settings.audit") }}</h2>
-        <p class="text-sm text-neural-300">{{ t("settings.auditHint") }}</p>
+    <div>
+      <h2 class="font-semibold text-heading">{{ t("settings.audit.title") }}</h2>
+      <p class="text-sm text-neural-400">{{ t("settings.audit.help") }}</p>
+    </div>
+
+    <SkeletonRows v-if="isPending" :rows="6" />
+    <StateBlock v-else-if="isError" kind="error" :error="error" @retry="refetch()" />
+    <StateBlock v-else-if="!data?.data.length" kind="empty" :title="t('settings.audit.empty')" />
+    <template v-else>
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm">
+          <thead class="text-xs text-neural-400">
+            <tr>
+              <th scope="col" class="text-start font-medium pb-2">{{ t("settings.audit.when") }}</th>
+              <th scope="col" class="text-start font-medium pb-2">{{ t("settings.audit.actor") }}</th>
+              <th scope="col" class="text-start font-medium pb-2">{{ t("settings.audit.action") }}</th>
+              <th scope="col" class="text-start font-medium pb-2">{{ t("settings.audit.entity") }}</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-line">
+            <tr v-for="row in data.data" :key="row.id">
+              <td class="py-2 whitespace-nowrap">{{ formatDate(row.created_at) }}</td>
+              <td class="py-2">{{ row.actor_id ? memberName(row.actor_id) : t("settings.audit.system") }}</td>
+              <td class="py-2">{{ label("auditActions", row.action, row.action) }}</td>
+              <td class="py-2">{{ label("entities", row.entity_type, row.entity_type) }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-      <select v-model="action" class="h-9 rounded border border-line bg-white px-2 text-sm text-black" :aria-label="t('fields.action')">
-        <option value="">{{ t("settings.allActions") }}</option>
-        <option v-for="a in ACTIONS" :key="a" :value="a">{{ a }}.*</option>
-      </select>
-    </div>
-    <div v-if="isLoading" class="py-10"><SpinnerLoading /></div>
-    <div v-else class="overflow-x-auto border border-line rounded">
-      <table class="w-full text-sm">
-        <thead class="bg-tableHeader"><tr><th class="text-start">{{ t("fields.date") }}</th><th class="text-start">{{ t("fields.actor") }}</th><th class="text-start">{{ t("fields.action") }}</th><th class="text-start">{{ t("fields.details") }}</th></tr></thead>
-        <tbody>
-          <tr v-for="row in rows" :key="row.id" class="border-t border-line align-top">
-            <td class="whitespace-nowrap text-neural-300">{{ changeDateFormat(row.createdAt) }}</td>
-            <td>{{ row.actor?.name ?? t("timeline.system") }}</td>
-            <td><code class="text-xs">{{ row.action }}</code></td>
-            <td class="text-xs text-neural-300 max-w-md break-words">{{ Object.entries(row.metadata ?? {}).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ") || "—" }}</td>
-          </tr>
-          <tr v-if="!rows.length"><td colspan="4" class="text-center text-neural-300 py-8">{{ t("noRecordsFound") }}</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <div v-if="rows.length && pagination.lastPage > 1" class="flex items-center gap-3 justify-between flex-col lg:flex-row">
-      <TablePagination :table-data="rows" :page="page" :per-page="perPage" :pagination="pagination" @prev-page="page--" @next-page="page++" @update:per-page="(v) => (perPage = v)" />
-    </div>
+      <Pagination v-model:page="page" v-model:page-size="pageSize" :total="data.total" />
+    </template>
   </div>
 </template>

@@ -1,48 +1,59 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import draggable from "vuedraggable";
-import { Icon } from "@iconify/vue";
-import { toast } from "vue3-toastify";
+import { computed, ref } from "vue";
 import { useQueryClient } from "@tanstack/vue-query";
-import MainButton from "@/components/buttons/MainButton.vue";
-import { useLocaleSettings } from "@/composables/useLocaleSettings.ts";
-import { useAuthorization } from "@/composables/useAuthorization.ts";
-import { useOptions, useStages } from "@/composables/useLookups.ts";
+import { toast } from "vue3-toastify";
+import StateBlock from "@/components/feedback/StateBlock.vue";
+import SkeletonRows from "@/components/feedback/SkeletonRows.vue";
+import StatusBadge from "@/components/UI/StatusBadge.vue";
+import { useLocaleSettings } from "@/composables/useLocaleSettings";
+import { useAuthorization } from "@/composables/useAuthorization";
+import { useErrorMessage } from "@/composables/useErrorMessage";
+import { useOrgId, useStages } from "@/composables/useLookups";
 import { P } from "@/config/permissions";
-import { STAGE_COLORS, TASK_TYPES } from "@/constants/lead";
-import { apiSaveStages } from "@/modules/settings/api";
+import { pipelineService } from "@/services/api";
+import { stageColor } from "@/constants/options";
+import type { PipelineStage } from "@/types/domain";
+import ConfigList from "@/modules/settings/components/ConfigList.vue";
 
+// Owner only. Keys are immutable (they drive translations and colors); Won/Lost flags are chosen once.
 const { t } = useLocaleSettings();
-const { can } = useAuthorization();
+const { canDo } = useAuthorization();
+const { notify } = useErrorMessage();
 const queryClient = useQueryClient();
-const { stages } = useStages();
-const taskTypes = useOptions("taskType", TASK_TYPES);
-const editable = computed(() => can(P.pipelineManage));
+const orgId = useOrgId();
+const stagesQuery = useStages();
+const editable = computed(() => canDo(P.stagesManage));
 
-const draft = ref<any[]>([]);
-// _key is a stable local id so renaming a row doesn't re-mount it while typing
-const reset = () => (draft.value = stages.value.map((s) => ({ ...s, _key: s.id, autoTask: s.autoTask ? { ...s.autoTask } : null })));
-watch(stages, reset, { immediate: true });
-
-const comparable = (list: any[]) => JSON.stringify(list.map(({ id, name, type, color, autoTask }) => ({ id: id ?? null, name, type, color, autoTask: autoTask ?? null })));
-const dirty = computed(() => comparable(draft.value) !== comparable(stages.value));
-const saving = ref(false);
-
-const addStage = () => {
-  const lostIndex = draft.value.findIndex((s) => s.type === "won");
-  draft.value.splice(lostIndex < 0 ? draft.value.length : lostIndex, 0, { id: null, _key: `new-${Date.now()}`, name: t("settings.newStage"), type: "open", color: STAGE_COLORS[2], autoTask: null });
+const refresh = () => {
+  queryClient.invalidateQueries({ queryKey: ["pipeline-stages", orgId.value] });
+  queryClient.invalidateQueries({ queryKey: ["pipeline"] });
 };
-const remove = (i: number) => draft.value.splice(i, 1);
-const toggleAutoTask = (s: any) => (s.autoTask = s.autoTask ? null : { enabled: true, title: t("settings.defaultAutoTask"), type: "follow_up", dueInHours: 24 });
+const update = (id: string, patch: Partial<Pick<PipelineStage, "name" | "sort_order" | "is_active">>) => pipelineService.updateStage(id, patch);
 
-const save = async () => {
-  saving.value = true;
+const newName = ref("");
+const newKind = ref<"open" | "won" | "lost">("open");
+const adding = ref(false);
+// Custom stages get a generated key; it only has to match ^[a-z0-9_]{1,50}$ and be unique per organization
+const generateKey = () => `custom_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+const add = async () => {
+  const name = newName.value.trim();
+  if (!name || adding.value) return;
+  adding.value = true;
   try {
-    await apiSaveStages(draft.value.map(({ id, name, type, color, autoTask }) => ({ ...(id ? { id } : {}), name, type, color, autoTask })));
-    toast.success(t("messages.saved"));
-    ["pipeline-stages", "pipeline", "leads"].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
+    const all = stagesQuery.all.value;
+    // New open stages go before the first closed stage so Won/Lost stay last
+    const firstClosed = all.find((s) => s.is_won || s.is_lost);
+    const sort_order = newKind.value === "open" && firstClosed ? firstClosed.sort_order - 1 : Math.max(0, ...all.map((s) => s.sort_order)) + 10;
+    await pipelineService.createStage(orgId.value, { name, key: generateKey(), sort_order, is_won: newKind.value === "won", is_lost: newKind.value === "lost" });
+    newName.value = "";
+    newKind.value = "open";
+    refresh();
+    toast.success(t("settings.pipeline.added"));
+  } catch (e) {
+    notify(e);
   } finally {
-    saving.value = false;
+    adding.value = false;
   }
 };
 </script>
@@ -50,46 +61,36 @@ const save = async () => {
 <template>
   <div class="flex flex-col gap-4 max-w-3xl">
     <div>
-      <h2 class="text-base font-semibold">{{ t("settings.pipeline") }}</h2>
-      <p class="text-sm text-neural-300">{{ t("settings.pipelineHint") }}</p>
+      <h2 class="font-semibold text-heading">{{ t("settings.pipeline.title") }}</h2>
+      <p class="text-sm text-neural-400">{{ t("settings.pipeline.help") }}</p>
     </div>
 
-    <draggable v-model="draft" item-key="_key" handle=".drag-handle" :disabled="!editable" class="flex flex-col gap-2" :animation="150">
-      <template #item="{ element: s, index }">
-        <div class="rounded border border-line bg-white p-3 flex flex-col gap-2">
-          <div class="flex flex-wrap items-center gap-2">
-            <Icon v-if="editable" icon="lucide:grip-vertical" class="drag-handle w-4 h-4 text-neural-300 cursor-grab" :aria-label="t('settings.dragToReorder')" />
-            <input v-model="s.name" :disabled="!editable" maxlength="40" class="h-9 flex-1 min-w-[10rem] rounded border border-line bg-white px-3 text-sm text-black" :aria-label="t('fields.name')" />
-            <span class="text-xs px-2 py-1 rounded bg-neural-100 text-neural-400">{{ t(`settings.stageType.${s.type}`) }}</span>
-            <div class="flex gap-1" role="radiogroup" :aria-label="t('settings.color')">
-              <button v-for="c in STAGE_COLORS" :key="c" type="button" :disabled="!editable" role="radio" :aria-checked="s.color === c" class="w-5 h-5 rounded-full border-2" :style="{ backgroundColor: c, borderColor: s.color === c ? 'rgb(var(--heading))' : 'transparent' }" :aria-label="c" @click="s.color = c" />
-            </div>
-            <button v-if="editable && s.type === 'open'" type="button" class="text-xs text-primary-700" @click="toggleAutoTask(s)">{{ s.autoTask ? t("settings.removeAutoTask") : t("settings.addAutoTask") }}</button>
-            <button v-if="editable && s.type === 'open' && draft.filter((x) => x.type === 'open').length > 1" type="button" class="w-8 h-8 rounded hover:bg-errors-100/10 text-errors-100 flex items-center justify-center" :aria-label="t('buttons.remove')" @click="remove(index)">
-              <Icon icon="lucide:trash-2" class="w-4 h-4" />
-            </button>
-          </div>
-          <div v-if="s.autoTask" class="flex flex-wrap items-center gap-2 ps-6 text-xs text-neural-400">
-            <span>{{ t("settings.autoTaskWhenEntering") }}</span>
-            <input v-model="s.autoTask.title" :disabled="!editable" class="h-8 flex-1 min-w-[10rem] rounded border border-line bg-white px-2 text-sm text-black" :aria-label="t('fields.title')" />
-            <select v-model="s.autoTask.type" :disabled="!editable" class="h-8 rounded border border-line bg-white px-2 text-sm text-black" :aria-label="t('fields.type')">
-              <option v-for="o in taskTypes" :key="o.id" :value="o.id">{{ o.name }}</option>
-            </select>
-            <span>{{ t("settings.dueIn") }}</span>
-            <input v-model.number="s.autoTask.dueInHours" :disabled="!editable" type="number" min="1" max="720" class="h-8 w-20 rounded border border-line bg-white px-2 text-sm text-black" :aria-label="t('settings.hours')" />
-            <span>{{ t("settings.hours") }}</span>
-          </div>
-        </div>
+    <SkeletonRows v-if="stagesQuery.isPending.value" :rows="6" />
+    <StateBlock v-else-if="stagesQuery.isError.value" kind="error" :error="stagesQuery.error.value" @retry="stagesQuery.refetch()" />
+    <ConfigList v-else :items="stagesQuery.all.value" :display-name="stagesQuery.stageName" :update="update" :editable="editable" @changed="refresh">
+      <template #prefix="{ item }">
+        <span class="w-2.5 h-2.5 rounded-full shrink-0" :style="{ backgroundColor: stageColor(item) }" aria-hidden="true" />
       </template>
-    </draggable>
+      <template #badges="{ item }">
+        <StatusBadge v-if="item.is_won" value="won" :label="t('settings.pipeline.wonStage')" tone="success" />
+        <StatusBadge v-if="item.is_lost" value="lost" :label="t('settings.pipeline.lostStage')" tone="danger" />
+      </template>
+    </ConfigList>
 
-    <div v-if="editable" class="flex flex-wrap items-center justify-between gap-3">
-      <button type="button" class="details-btn-outline inline-flex items-center gap-2" :disabled="draft.length >= 12" @click="addStage"><Icon icon="lucide:plus" class="w-4 h-4" />{{ t("settings.addStage") }}</button>
-      <div class="flex gap-3">
-        <button v-if="dirty" type="button" class="details-btn-light" @click="reset">{{ t("buttons.discard") }}</button>
-        <MainButton text="buttons.save" :loading="saving" :disabled="!dirty" @action="save" />
+    <form v-if="editable" class="flex flex-wrap items-end gap-3 pt-2" @submit.prevent="add">
+      <div class="flex-1 min-w-48">
+        <label class="field-label" for="new-stage">{{ t("settings.pipeline.newStage") }}</label>
+        <input id="new-stage" v-model="newName" class="field-control" maxlength="80" />
       </div>
-    </div>
-    <p class="text-xs text-neural-300">{{ t("settings.pipelineRules") }}</p>
+      <div>
+        <label class="field-label" for="new-stage-kind">{{ t("settings.pipeline.kind") }}</label>
+        <select id="new-stage-kind" v-model="newKind" class="field-control w-40">
+          <option value="open">{{ t("settings.pipeline.openStage") }}</option>
+          <option value="won">{{ t("settings.pipeline.wonStage") }}</option>
+          <option value="lost">{{ t("settings.pipeline.lostStage") }}</option>
+        </select>
+      </div>
+      <button type="submit" class="details-btn-light h-10" :disabled="adding || !newName.trim()">{{ t("buttons.add") }}</button>
+    </form>
   </div>
 </template>

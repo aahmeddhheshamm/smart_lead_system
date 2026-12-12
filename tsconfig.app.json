@@ -23,17 +23,10 @@
       ]
     },
     "noEmit": true,
-
     "skipLibCheck": true,
-    "strict": false,
-    "noImplicitAny": false,
-    "allowJs": true,
-    "checkJs": false,
-    "noUnusedLocals": false,
-    "noUnusedParameters": false,
+    "strict": true,
     "resolveJsonModule": true,
     "emitDeclarationOnly": false,
-    "noImplicitReturns": false,
-    "noImplicitThis": false
+    "noUnusedLocals": true
   }
 }
