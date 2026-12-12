@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<title>Smart Lead CRM: how the system works and what is left for production</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<section class="cover">
+  <div class="kicker">Smart Lead CRM · Project handover</div>
+  <h1>How the system works, and what is left before selling it</h1>
+  <p class="sub">An explanation of the three parts (backend, web app and n8n automation), how they are connected, and a checklist of what must be done before real customers use it.</p>
+  <p class="meta">11 December 2026 · Repositories: <code>smart_lead_crm_backend</code>, <code>smart_lead_system</code> · Branch <code>feature/n8n-integration</code></p>
+</section>
+
+<h2>1. The short answer</h2>
+<p><strong>What it is.</strong> Smart Lead is a CRM for Egyptian real-estate agencies. An agency signs up, invites its managers and sales agents, and tracks every buyer enquiry (a "lead") from first contact to a closed deal. Each agency is a separate workspace; one agency can never see another's data.</p>
+<div class="callout ok">
+  <strong>Are the three parts really connected? Yes.</strong>
+  The web app, the Supabase backend and n8n are connected, and this was tested end to end on this computer: a lead created in the app, or sent from a website form, was assigned to an agent, given a first-call task and a score, and produced notifications in the app and e-mails, all within a few seconds and without anyone clicking anything else.
+</div>
+<div class="callout warn">
+  <strong>Is it ready to sell? Not yet.</strong>
+  Everything runs on this computer only (local Supabase in Docker, local n8n, the app on <code>localhost</code>). Before a customer can use it you need cloud hosting for all three parts, a real e-mail service, a way to take payments, legal documents and monitoring. Section 5 lists every item with its priority.
+</div>
+
+<h2>2. The three parts</h2>
+<div class="cards">
+  <div class="card"><h3>Backend</h3><div class="tag">smart_lead_crm_backend · Supabase</div><p>Stores all data, decides who may see and change what, and runs the business rules. There is no separate server to maintain.</p></div>
+  <div class="card"><h3>Web app</h3><div class="tag">smart_lead_system · Vue 3 PWA</div><p>What owners, managers and agents use every day, in English or Arabic, on desktop or phone. It can be installed like an app.</p></div>
+  <div class="card"><h3>Automation</h3><div class="tag">n8n · 10 workflows</div><p>Does the repetitive work automatically: assigning leads, creating follow-up tasks, scoring, alerts, e-mails, daily reports and website leads.</p></div>
+</div>
+
+<h3>2.1 Backend: <code>smart_lead_crm_backend</code></h3>
+<p>Built on <strong>Supabase</strong>: a PostgreSQL 17 database with sign-in (Auth), live updates (Realtime) and two small server functions (Edge Functions). The rules live inside the database itself, so every client (the web app today, a mobile app later) gets the same protection.</p>
+<ul>
+  <li><strong>Workspaces and roles.</strong> Each agency is an organization with three roles. <em>Owner</em>: everything, including billing, pipeline stages and automation settings. <em>Manager</em>: all leads, and can invite or deactivate agents. <em>Agent</em>: only the leads assigned to them, or unassigned leads they created themselves.</li>
+  <li><strong>Leads.</strong> Contact details, budget, area, property type, source, pipeline stage, assigned agent, plus tasks, notes and a full activity history for each lead. Duplicate phone numbers are detected. Leads are archived, never hard-deleted.</li>
+  <li><strong>Pipeline.</strong> Configurable stages, including Won and Lost (Lost requires a reason). Moving a lead between stages is recorded.</li>
+  <li><strong>Team.</strong> Invitations by e-mail (secure single-use links valid 7 days, sent by the <code>invite-member</code> function), deactivation with automatic hand-over of the member's leads and tasks.</li>
+  <li><strong>Subscriptions.</strong> Three plans: Starter (299 EGP/month, 3 users, 1,000 leads), Business (599 EGP, 5 users, 5,000 leads) and Pro (999 EGP, 10 users, 20,000 leads). New agencies get a 14-day trial. When a subscription expires the workspace becomes read-only. Today a platform admin activates a subscription by hand through the <code>admin-activate-subscription</code> function; there is no online payment.</li>
+  <li><strong>Dashboard figures.</strong> Lead counts, conversion rate, tasks due and agent performance are calculated in the database.</li>
+  <li><strong>Security.</strong> Row-level security on every table, column-level write permissions, cross-workspace protection enforced by the schema itself, an audit log, and 259 automated database tests that prove one agency cannot read or change another's data.</li>
+  <li><strong>Automation layer (new).</strong> Automation settings per workspace, an event queue for n8n, a run log, lead scores, and a set of server functions that only n8n can call.</li>
+</ul>
+
+<h3>2.2 Web app: <code>smart_lead_system</code></h3>
+<p>A <strong>Vue 3</strong> progressive web app. It talks only to Supabase, using the public "anon" key and the signed-in user's session, so it can do exactly what the database allows that user to do and nothing more.</p>
+<table>
+  <tr><th style="width:26%">Screen</th><th>What it does</th></tr>
+  <tr><td>Sign up, sign in, onboarding</td><td>Create an account, reset a password, create the first workspace or accept an invitation.</td></tr>
+  <tr><td>Dashboard</td><td>Key figures for the period, pipeline overview, tasks due, top agents.</td></tr>
+  <tr><td>Leads</td><td>Search and filter, create and edit leads, quick call / WhatsApp / e-mail actions, assign, move stage, notes, history, archive and restore. Each lead now shows its <strong>score card</strong>.</td></tr>
+  <tr><td>Pipeline</td><td>Kanban board; drag a lead to another stage.</td></tr>
+  <tr><td>Tasks</td><td>Calls, meetings and viewings with due dates; tasks created by automation carry an <strong>Auto</strong> badge.</td></tr>
+  <tr><td>Team</td><td>Invite, change roles, deactivate with hand-over.</td></tr>
+  <tr><td>Settings</td><td>Profile, workspace, subscription, lead sources, pipeline stages, and the new <strong>Automations</strong> tab.</td></tr>
+  <tr><td>Notification bell</td><td>New: live notifications (new lead, hot lead, overdue task, deal won, daily report) that appear without refreshing.</td></tr>
+</table>
+<p>Full Arabic with right-to-left layout, works on phones, installable, and shows an offline page when there is no connection. Covered by 72 unit tests and 16 browser tests.</p>
+
+<h3>2.3 Automation: n8n workflows</h3>
+<p><strong>n8n</strong> is a workflow tool that runs in its own container. The workflows are not built by hand in the editor: they are generated from code (<code>n8n/build-workflows.mjs</code>) and installed with one command (<code>npm run n8n:setup</code>), so they can be rebuilt identically on any server.</p>
+<table>
+  <tr><th style="width:26%">Workflow</th><th>What it does</th><th style="width:20%">Starts when</th></tr>
+  <tr><td>Event router</td><td>Picks up events from the backend's queue, sends each to the right workflow, and records success, or failure with automatic retries.</td><td>Instantly on each event, plus a check every 2 minutes</td></tr>
+  <tr><td>On lead created</td><td>Assigns the lead (round-robin or least busy agent), alerts managers if nobody is available, creates a "first contact" task, requests a score.</td><td>A lead is created</td></tr>
+  <tr><td>On lead assigned</td><td>Tells the agent they have a new lead and makes sure the first-contact task is theirs.</td><td>A lead is (re)assigned</td></tr>
+  <tr><td>On deal closed</td><td>Removes open automated tasks; tells managers about a won deal.</td><td>A lead moves to Won or Lost</td></tr>
+  <tr><td>Lead scoring</td><td>Gives a 0–100 score (hot / warm / cold) from budget, timeline, area, contact details and urgent words in English and Arabic, plus a suggested next step. Hot leads alert the agent.</td><td>New lead, or "Score again"</td></tr>
+  <tr><td>Send notification</td><td>Creates the in-app notification and sends an e-mail in the recipient's language. Never sends the same alert twice.</td><td>Called by the others</td></tr>
+  <tr><td>Follow-up watcher</td><td>Finds leads not contacted within the agreed time, tasks about to be due or overdue, and leads with no activity for days.</td><td>Every 5 minutes</td></tr>
+  <tr><td>Daily report</td><td>Sends each owner and manager yesterday's figures at the hour they chose.</td><td>Every hour</td></tr>
+  <tr><td>Website lead intake</td><td>Receives enquiries from an agency's website form using that agency's secret key, rejects spam and bad data, and creates the lead (or notes a repeat enquiry on the existing one).</td><td>A form is submitted</td></tr>
+  <tr><td>Error handler</td><td>Records crashes of the other workflows.</td><td>A workflow fails</td></tr>
+</table>
+<p>Each agency turns these on or off and sets the timings in <strong>Settings → Automations</strong>.</p>
+
+<h2>3. How they are connected</h2>
+<div class="diagram">
+  <div class="row">
+    <div class="node"><b>Web app</b>Browser or phone<br><span class="small">anon key + user session</span></div>
+    <div class="arrow"><span class="line">⟷</span>reads and writes<br>(permission-checked)</div>
+    <div class="node db"><b>Supabase</b>Database + rules<br>Auth · Realtime · Edge Functions<br><span class="small">event queue</span></div>
+    <div class="arrow"><span class="line">⟷</span>1. event ping<br>2. service-key calls</div>
+    <div class="node n8n"><b>n8n</b>10 workflows<br><span class="small">holds the service key</span></div>
+  </div>
+  <div class="vgap"></div>
+  <div class="row">
+    <div class="node ext"><b>Live updates</b>New notifications pushed to the bell</div>
+    <div class="arrow"></div>
+    <div class="node ext"><b>Agency website</b>Contact form posts to n8n with the agency's key</div>
+    <div class="arrow"></div>
+    <div class="node ext"><b>E-mail (SMTP)</b>Alerts and daily reports sent by n8n</div>
+  </div>
+</div>
+<p>There are three connections, and each has one job:</p>
+<ol>
+  <li><strong>Web app ⟷ Supabase.</strong> The app reads and writes data through Supabase's API. The database checks every request against the user's role and workspace. The app never talks to n8n directly.</li>
+  <li><strong>Supabase → n8n (events).</strong> When something important happens to a lead (created, assigned, won or lost, score requested), the database writes an <em>event</em> into a queue table in the same transaction and immediately pings n8n's webhook with a shared secret. If n8n is down, nothing is lost: n8n also checks the queue every 2 minutes, and failed events are retried after 1 minute, 5 minutes, 30 minutes and 2 hours.</li>
+  <li><strong>n8n → Supabase (actions).</strong> n8n does its work only by calling a fixed set of server functions with the Supabase <em>service key</em> (assign a lead, create a task, send a notification, save a score, and so on). Those functions refuse every caller except the service key, and they never create duplicates. The service key is stored only inside n8n and the backend's server functions, never in the browser.</li>
+</ol>
+
+<h3>Example: a new lead, from start to finish</h3>
+<ol class="steps">
+  <li>An agent (or a website form) creates the lead. The database saves it and, in the same step, queues a <code>lead.created</code> event.</li>
+  <li>The database pings n8n. The <em>Event router</em> claims the event and hands it to <em>On lead created</em>.</li>
+  <li>n8n asks the database to assign the lead to the next agent. That fires a <code>lead.assigned</code> event, which notifies the agent.</li>
+  <li>n8n creates a "Call the client" task due in 15 minutes (the time the agency chose).</li>
+  <li><em>Lead scoring</em> scores the lead; a hot lead sends an extra alert.</li>
+  <li><em>Send notification</em> writes the notifications; the agent's bell updates instantly through Realtime, and an e-mail goes out.</li>
+  <li>The router marks the event done and writes a line to the run log shown in Settings → Automations.</li>
+  <li>If nobody calls the client in time, the <em>Follow-up watcher</em> alerts the agent and the managers.</li>
+</ol>
+
+<h3>What proves it works</h3>
+<table>
+  <tr><th>Check</th><th>Result</th></tr>
+  <tr><td>Database tests (pgTAP), including 56 new automation tests</td><td>259 / 259 pass</td></tr>
+  <tr><td>Web app unit tests / browser tests</td><td>72 / 72 and 16 / 16 pass</td></tr>
+  <tr><td>Full run on a real workspace</td><td>New lead → assigned, task created, scored 92 (hot), notifications and e-mails delivered; moving to Won cleared the task and alerted managers</td></tr>
+  <tr><td>Website form (5 cases)</td><td>New lead 201, repeat 200, wrong key 401, missing phone 422, spam bot silently ignored</td></tr>
+  <tr><td>Scheduled jobs</td><td>Follow-up watcher and daily report ran on schedule and sent their alerts</td></tr>
+  <tr><td>Not yet tested</td><td>The Error handler workflow has never been triggered</td></tr>
+</table>
+
+<h2>4. Where things run today</h2>
+<table>
+  <tr><th style="width:22%">Part</th><th>Today (this computer)</th><th>Needed for production</th></tr>
+  <tr><td>Backend</td><td>Supabase in Docker, <code>localhost:54321</code></td><td>Two Supabase cloud projects: staging and production (Pro plan for daily backups and point-in-time recovery)</td></tr>
+  <tr><td>Web app</td><td>Vite dev server, <code>localhost:5173</code></td><td>Static hosting with your domain and HTTPS (for example Vercel, Netlify or Cloudflare Pages)</td></tr>
+  <tr><td>n8n</td><td>Docker container, <code>localhost:5678</code></td><td>n8n Cloud, or n8n on a server with its own database, HTTPS, a public webhook address and backups</td></tr>
+  <tr><td>E-mail</td><td>Mailpit (catches mail locally; nothing is really sent)</td><td>A real sending service (for example Resend, Amazon SES or Postmark) on your own domain</td></tr>
+  <tr><td>Code</td><td>Committed on <code>feature/n8n-integration</code> in both repos, not pushed or merged</td><td>Merged to <code>main</code>, with automatic tests on every change</td></tr>
+</table>
+
+<h2>5. What is left before selling it</h2>
+<p><span class="pill p-must">Must</span> = required before the first paying customer. <span class="pill p-should">Should</span> = needed soon after launch to stay competitive or safe at scale. <span class="pill p-later">Later</span> = growth features.</p>
+
+<h3>5.1 Go live (infrastructure)</h3>
+<table>
+  <tr><th style="width:12%">Priority</th><th style="width:30%">Item</th><th>What to do</th></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Cloud Supabase</td><td>Create staging and production projects, apply the 8 migrations (<code>supabase db push</code>), deploy the two Edge Functions, set their secrets, configure Auth (confirm e-mail on, site URL, redirect URLs, password rules).</td></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Host the web app</td><td>Build and deploy to static hosting with a domain and HTTPS; set <code>VITE_SUPABASE_URL</code>, the anon key and <code>VITE_N8N_INTAKE_URL</code> to the production values.</td></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Host n8n</td><td>Run n8n with its own Postgres database, HTTPS, a strong owner account, a backed-up encryption key and the editor not open to the public. Run the setup with the production Supabase URL and service key, then store the n8n webhook URL and secret in the production database.</td></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Real e-mail</td><td>Use one sending service for Supabase Auth e-mails, invitations (Resend is already supported) and n8n alerts. Set SPF, DKIM and DMARC on the domain so mail does not land in spam.</td></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Backups</td><td>Turn on daily backups and point-in-time recovery; back up n8n's database and encryption key; practise one restore.</td></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Merge and CI</td><td>Push and merge both branches; add a pipeline (for example GitHub Actions) that runs the database tests, unit tests, type-check and browser tests on every change and deploys staging first.</td></tr>
+</table>
+
+<h3>5.2 Getting paid and running the business</h3>
+<table>
+  <tr><th style="width:12%">Priority</th><th style="width:30%">Item</th><th>What to do</th></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Online payments</td><td>There is no payment gateway yet: subscriptions are switched on by hand. Connect an Egyptian payment provider (for example Paymob or Fawry; Stripe if you sell abroad): checkout, a webhook that activates or renews the subscription, failed-payment handling, upgrade and downgrade.</td></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Invoices and receipts</td><td>Generate an invoice per payment, with tax details if you are registered for VAT / e-invoicing.</td></tr>
+  <tr><td><span class="pill p-should">Should</span></td><td>Admin panel for you</td><td>A screen for the platform owner: list of agencies, their plans, trials ending, usage, and the ability to extend a trial or suspend an account, instead of running SQL.</td></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Public website</td><td>A landing page with pricing, sign-up and contact; links to the terms and privacy policy.</td></tr>
+  <tr><td><span class="pill p-should">Should</span></td><td>Support</td><td>A support channel (WhatsApp or e-mail), a short help centre built from <code>docs/USER_GUIDE.md</code>, and onboarding help for the first agencies.</td></tr>
+</table>
+
+<h3>5.3 Security and legal</h3>
+<table>
+  <tr><th style="width:12%">Priority</th><th style="width:30%">Item</th><th>What to do</th></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Rate limit the website form</td><td>The intake webhook has no request limit. Put it behind Cloudflare or a proxy with a per-IP limit, or add a limit in the workflow.</td></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Protect sign-up</td><td>Add a CAPTCHA (Supabase supports hCaptcha and Turnstile) and turn on leaked-password protection.</td></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Security review</td><td>Run Supabase's Security and Performance Advisors on production, check no build contains the service key, and ideally get an outside penetration test.</td></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Legal documents</td><td>Terms of service, privacy policy and a data processing agreement for agencies. The project does not yet claim compliance with Egypt's Personal Data Protection Law (151/2020): a lawyer must review roles, consent, retention and deletion requests.</td></tr>
+  <tr><td><span class="pill p-should">Should</span></td><td>Account deletion procedure</td><td>Users are deactivated, not deleted. Write and test a procedure for when an agency or a person asks for their data to be deleted or exported.</td></tr>
+</table>
+
+<h3>5.4 Reliability and monitoring</h3>
+<table>
+  <tr><th style="width:12%">Priority</th><th style="width:30%">Item</th><th>What to do</th></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Error tracking</td><td>Add an error tracker (for example Sentry) to the web app so you see crashes users hit.</td></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Automation alerts</td><td>Trigger and test the Error handler, and alert you (e-mail or Slack) when events fail repeatedly or the queue backs up.</td></tr>
+  <tr><td><span class="pill p-must">Must</span></td><td>Uptime monitoring</td><td>Watch the app, Supabase and n8n webhook from outside and alert when one is down.</td></tr>
+  <tr><td><span class="pill p-should">Should</span></td><td>Load test</td><td>Simulate several agencies with thousands of leads; check list screens, dashboard figures and the n8n queue keep up. Use n8n "queue mode" with workers if volume grows.</td></tr>
+  <tr><td><span class="pill p-should">Should</span></td><td>Staging data</td><td>A staging workspace with realistic sample data for demos and testing new releases.</td></tr>
+</table>
+
+<h3 class="pagebreak">5.5 Product gaps customers will ask about</h3>
+<table>
+  <tr><th style="width:12%">Priority</th><th style="width:30%">Item</th><th>Why</th></tr>
+  <tr><td><span class="pill p-should">Should</span></td><td>Import and export leads (Excel/CSV)</td><td>Every agency arrives with an existing list; none exists today.</td></tr>
+  <tr><td><span class="pill p-should">Should</span></td><td>WhatsApp notifications</td><td>Alerts go by e-mail and in-app only; Egyptian agents live on WhatsApp. Needs the WhatsApp Business API, added as a channel in the Send notification workflow.</td></tr>
+  <tr><td><span class="pill p-should">Should</span></td><td>More lead sources</td><td>Only website forms flow in automatically. Facebook / Instagram lead ads and property portals are where most Egyptian real-estate leads come from.</td></tr>
+  <tr><td><span class="pill p-should">Should</span></td><td>Phone push notifications</td><td>The bell updates only while the app is open; add web push for the installed PWA.</td></tr>
+  <tr><td><span class="pill p-later">Later</span></td><td>AI scoring</td><td>Scoring uses fixed rules. An AI model can replace one step in the scoring workflow when you are ready to pay for an API.</td></tr>
+  <tr><td><span class="pill p-later">Later</span></td><td>Mobile app</td><td>The backend was designed for a Flutter app as well; the PWA covers phones for now.</td></tr>
+  <tr><td><span class="pill p-later">Later</span></td><td>Reports and exports</td><td>Downloadable monthly reports per agent and per source.</td></tr>
+</table>
+
+<h3>5.6 Clean-up before going live</h3>
+<ul>
+  <li>The local test data (the "Test Buyer n8n" and "Website Visitor" leads, the QA test account) exists only on this computer and will not be copied to production, but should be removed if you demo from this machine.</li>
+  <li>Six old inactive "LeadFlow" workflows from the earlier Django version are still in the local n8n and can be deleted.</li>
+  <li>Generate new secrets for production (service key, n8n webhook secret, n8n encryption key). Never reuse local ones.</li>
+</ul>
+
+<h2>6. Suggested launch order</h2>
+<ol class="steps">
+  <li><strong>Week 1: infrastructure.</strong> Merge the branches, set up CI, create the staging Supabase project, host n8n and the web app on staging, connect real e-mail.</li>
+  <li><strong>Week 2: money and protection.</strong> Payment gateway and invoices, CAPTCHA, rate limit on the website form, error tracking and uptime alerts.</li>
+  <li><strong>Week 3: legal and public face.</strong> Terms, privacy policy and data agreement reviewed by a lawyer; landing page with pricing; support channel.</li>
+  <li><strong>Week 4: pilot.</strong> Production projects, backups and a restore test, then 2–3 friendly agencies on free or discounted plans. Fix what they report.</li>
+  <li><strong>After the pilot.</strong> Import/export, WhatsApp alerts and lead-ad integrations, in the order your pilot agencies ask for them.</li>
+</ol>
+<p class="small">The weeks are a rough guide for one developer working full time; the payment gateway and the legal review depend on outside parties and can take longer.</p>
+
+<div class="callout">
+  <strong>Bottom line</strong>
+  The product itself is solid: the data model, permissions, multi-agency isolation and automation are built, connected and covered by tests. What stands between it and paying customers is mostly <em>operations</em> (hosting, e-mail, backups, monitoring), <em>commerce</em> (payments, invoices, website) and <em>legal</em> work, plus a few features agencies will expect, chiefly lead import and WhatsApp.
+</div>
+
+</body>
+</html>
